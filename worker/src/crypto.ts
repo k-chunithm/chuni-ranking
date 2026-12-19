@@ -81,6 +81,9 @@ export async function sha256Hex(text: string): Promise<string> {
 }
 
 export async function signJwt(username: string, secret: string): Promise<string> {
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured');
+  }
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',

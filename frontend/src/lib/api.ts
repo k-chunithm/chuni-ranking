@@ -10,7 +10,11 @@ import type {
   UserDashboardResponse,
 } from './types';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const DEFAULT_PROD_API_BASE = 'https://chuni-ranking-worker.k-chunithm.workers.dev';
+const API_BASE = (
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.PROD ? DEFAULT_PROD_API_BASE : '')
+).replace(/\/$/, '');
 const TOKEN_STORAGE_KEY = 'crt_auth_token';
 
 export function getStoredToken(): string | null {

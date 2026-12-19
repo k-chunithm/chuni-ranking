@@ -18,7 +18,7 @@
 ## ディレクトリ構成
 
 ```text
-ranking_search/
+chuni-ranking/
 ├── requirements.md          # 要件定義書
 ├── sample/                  # CHUNITHM-NET 実画面サンプルHTML（テスト検証にも使用）
 ├── worker/                  # Cloudflare Workers バックエンド & ブックマークレット本体

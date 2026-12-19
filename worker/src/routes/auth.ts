@@ -53,6 +53,10 @@ const DeleteAccountSchema = z.object({
 });
 
 authRoutes.post('/register', async (c) => {
+  if (!c.env.JWT_SECRET) {
+    return c.json({ error: 'サーバー設定エラー: JWT_SECRET が設定されていません' }, 500);
+  }
+
   const body = await c.req.json().catch(() => null);
   const parsed = RegisterSchema.safeParse(body);
   if (!parsed.success) {
@@ -98,6 +102,10 @@ authRoutes.post('/register', async (c) => {
 });
 
 authRoutes.post('/login', async (c) => {
+  if (!c.env.JWT_SECRET) {
+    return c.json({ error: 'サーバー設定エラー: JWT_SECRET が設定されていません' }, 500);
+  }
+
   const body = await c.req.json().catch(() => null);
   const parsed = LoginSchema.safeParse(body);
   if (!parsed.success) {
