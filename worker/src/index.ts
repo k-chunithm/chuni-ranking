@@ -16,7 +16,12 @@ export const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 // - その他の API はフロントエンドオリジンからのアクセスを許可
 app.use('*', async (c, next) => {
   const path = new URL(c.req.url).pathname;
-  if (path === '/api/v1/imports/staging' || path.startsWith('/bm/') || path.startsWith('/api/v1/jacket/')) {
+  if (
+    path === '/api/v1/imports/staging' ||
+    path === '/api/v1/imports/skip-hints' ||
+    path.startsWith('/bm/') ||
+    path.startsWith('/api/v1/jacket/')
+  ) {
     return cors({
       origin: '*',
       allowMethods: ['GET', 'POST', 'OPTIONS'],

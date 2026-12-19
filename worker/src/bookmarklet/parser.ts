@@ -60,6 +60,29 @@ export interface ParsedRankingDetailResult {
   top100AjcCount: number;
 }
 
+export interface RankingGenreOption {
+  value: string;
+  label: string;
+}
+
+export interface RankingSongFormItem {
+  idx: number;
+  diffNum: number | null;
+  action: string;
+  fields: Record<string, string>;
+}
+
+export interface ParsedRankingListOrTopResult {
+  token: string | null;
+  region: string | null;
+  genreOptions: RankingGenreOption[];
+  levelTabUrl: string | null;
+  filterFormFields: Record<string, string>;
+  filterSendDiffPrefix: string;
+  filterStaticAction: string | null;
+  songForms: RankingSongFormItem[];
+}
+
 export function levelCodeToLabel(code: number): ParsedLevelLabel | null {
   if (code === 22) return '15';
   if (code === 23) return '15+';
@@ -90,9 +113,223 @@ function extractLevelCodeFromImgSrc(src: string | null | undefined): number | nu
   return m ? Number(m[1]) : null;
 }
 
+function resolveUrl(rawUrl: string, baseUrl: string): string {
+  try {
+    return new URL(rawUrl, baseUrl).href;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function stripJsComments(code: string): string {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .map((line) => line.replace(/^\s*\/\/.*$/, ''))
+    .join('\n');
+}
+
 export function extractTokenFromDoc(doc: Document): string | null {
   const input = doc.querySelector<HTMLInputElement>('input[name="token"]');
   return input?.getAttribute('value')?.trim() || input?.value?.trim() || null;
+}
+
+export function extractFormFields(form: Element): Record<string, string> {
+  const fields: Record<string, string> = {};
+
+  form.querySelectorAll('input[name]').forEach((el) => {
+    const name = el.getAttribute('name')?.trim();
+    if (!name) return;
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image') {
+      return;
+    }
+    if ((type === 'checkbox' || type === 'radio') && !el.hasAttribute('checked')) {
+      return;
+    }
+    fields[name] = el.getAttribute('value') ?? '';
+  });
+
+  form.querySelectorAll('select[name]').forEach((sel) => {
+    const name = sel.getAttribute('name')?.trim();
+    if (!name) return;
+    const selectedOpt =
+      sel.querySelector('option[selected]') || sel.querySelector('option');
+    if (selectedOpt) {
+      fields[name] = selectedOpt.getAttribute('value') ?? '';
+    }
+  });
+
+  return fields;
+}
+
+/**
+ * レスポンスの Document が本当に楽曲別ランキング詳細画面 (musicRankingDetail) かどうか判定する
+ */
+export function isRankingDetailDoc(doc: Document): boolean {
+  return Boolean(
+    doc.querySelector('.rank_playdata_highscore') ||
+      doc.querySelector('.ranking_update') ||
+      doc.querySelector('.box01 .rank_block') ||
+      doc.querySelector('form[action*="ranking/musicRankingDetail/sendMusicDetail"]')
+  );
+}
+
+/**
+ * 取得したランキング詳細画面が要求した楽曲 (idx) および難易度 (diffNum) と一致しているか検証する
+ */
+export function isMatchingRankingDetail(
+  doc: Document,
+  parsed: ParsedRankingDetailResult,
+  expectedIdx: number,
+  expectedDiffNum: number
+): boolean {
+  if (!isRankingDetailDoc(doc)) return false;
+  if (parsed.idx > 0 && parsed.idx !== expectedIdx) return false;
+  if (parsed.diffNum !== null && parsed.diffNum !== expectedDiffNum) return false;
+  return true;
+}
+
+/**
+ * musicRankingDetail 画面内の難易度切替フォーム (category / region / genre / idx / token) を抽出する
+ */
+export function extractRankingDetailSwitchFields(doc: Document): Record<string, string> {
+  const forms = Array.from(doc.querySelectorAll('form'));
+  for (const form of forms) {
+    if (
+      form.querySelector('select[name="category"]') ||
+      form.querySelector('.difficulty_btn_block')
+    ) {
+      return extractFormFields(form);
+    }
+  }
+  return {};
+}
+
+/**
+ * ランキングトップ (/ranking/) またはジャンル・レベル別ランキング一覧画面から
+ * 検索フォーム設定 (region, genre選択肢, send{Diff} URL) および各楽曲の遷移フォームを抽出する
+ */
+export function parseRankingListOrTopDoc(
+  doc: Document,
+  baseUrl = 'https://new.chunithm-net.com/chuni-mobile/html/mobile/ranking/'
+): ParsedRankingListOrTopResult {
+  const token = extractTokenFromDoc(doc);
+
+  const levelAnchor = doc.querySelector('a[href*="/ranking/musicLevel"]');
+  const levelTabHref = levelAnchor?.getAttribute('href')?.trim() || '';
+  const levelTabUrl = levelTabHref ? resolveUrl(levelTabHref, baseUrl) : null;
+
+  const genreOptions: RankingGenreOption[] = [];
+  doc.querySelectorAll('select[name="genre"] option').forEach((opt) => {
+    const value = opt.getAttribute('value')?.trim() ?? '';
+    const label = opt.textContent?.trim() ?? '';
+    if (value !== '') {
+      genreOptions.push({ value, label });
+    }
+  });
+
+  // スクリプト内の form.attr('action', '...'+diff) 等を解析 (コメント行は除外)
+  let scriptDiffPrefix: string | null = null;
+  let scriptStaticAction: string | null = null;
+  doc.querySelectorAll('script').forEach((scr) => {
+    const raw = scr.textContent || '';
+    if (!raw.includes('action')) return;
+    const cleaned = stripJsComments(raw);
+
+    const diffMatch = cleaned.match(
+      /attr\(\s*['"]action['"]\s*,\s*['"]([^'"]+)['"]\s*\+\s*diff\b/
+    );
+    if (diffMatch && !diffMatch[1].includes('musicRankingDetail/sendRanking')) {
+      scriptDiffPrefix = resolveUrl(diffMatch[1], baseUrl);
+    }
+
+    const staticMatch = cleaned.match(
+      /attr\(\s*['"]action['"]\s*,\s*['"]([^'"]+)['"]\s*\)/
+    );
+    if (staticMatch) {
+      scriptStaticAction = resolveUrl(staticMatch[1], baseUrl);
+    }
+  });
+
+  const allForms = Array.from(doc.querySelectorAll('form'));
+  let filterForm: Element | null = null;
+  for (const form of allForms) {
+    if (
+      form.querySelector('select[name="genre"]') ||
+      form.querySelector('select[name="level"]') ||
+      form.querySelector('select[name="category"]') ||
+      form.querySelector('.difficulty_btn_block')
+    ) {
+      filterForm = form;
+      break;
+    }
+  }
+
+  const filterFormFields = filterForm ? extractFormFields(filterForm) : {};
+  const rawFilterAction = filterForm?.getAttribute('action')?.trim() || '';
+  const filterStaticAction = rawFilterAction ? resolveUrl(rawFilterAction, baseUrl) : null;
+
+  let region: string | null = filterFormFields.region || null;
+  if (!region) {
+    const regionInput = doc.querySelector('input[name="region"]');
+    if (regionInput) {
+      region = regionInput.getAttribute('value')?.trim() || null;
+    } else {
+      const regionOpt =
+        doc.querySelector('select[name="region"] option[selected]') ||
+        doc.querySelector('select[name="region"] option[value]:not([value=""])');
+      region = regionOpt?.getAttribute('value')?.trim() || null;
+    }
+  }
+
+  const defaultPrefixBase = baseUrl.replace(/\/ranking\/.*$/, '/ranking/');
+  const filterSendDiffPrefix =
+    scriptDiffPrefix || resolveUrl('send', defaultPrefixBase);
+
+  const songForms: RankingSongFormItem[] = [];
+  for (const form of allForms) {
+    if (form === filterForm) continue;
+    const rawAction = form.getAttribute('action')?.trim() || '';
+    if (rawAction.includes('sendMusicDetail')) continue;
+
+    const fields = extractFormFields(form);
+    const idxNum = Number(fields.idx || 0);
+    if (!Number.isInteger(idxNum) || idxNum <= 0) {
+      // button[name="idx"] パターンへのフォールバック
+      const idxBtn = form.querySelector('button[name="idx"]');
+      const btnIdx = Number(idxBtn?.getAttribute('value') || 0);
+      if (!Number.isInteger(btnIdx) || btnIdx <= 0) continue;
+      fields.idx = String(btnIdx);
+    }
+
+    const finalIdx = Number(fields.idx);
+    const diffRaw = fields.diff !== undefined ? Number(fields.diff) : NaN;
+    const diffNum = Number.isInteger(diffRaw) ? diffRaw : null;
+    const action = rawAction
+      ? resolveUrl(rawAction, baseUrl)
+      : scriptStaticAction || '';
+
+    if (!action) continue;
+
+    songForms.push({
+      idx: finalIdx,
+      diffNum,
+      action,
+      fields,
+    });
+  }
+
+  return {
+    token,
+    region,
+    genreOptions,
+    levelTabUrl,
+    filterFormFields,
+    filterSendDiffPrefix,
+    filterStaticAction,
+    songForms,
+  };
 }
 
 /**
@@ -199,7 +436,7 @@ export function parseLevelListDoc(
 }
 
 /**
- * 楽曲別全国ランキング画面 (/ranking/musicRankingDetail/sendRanking{Diff}) のHTMLから順位・ボーダー情報を抽出する
+ * 楽曲別全国ランキング画面 (/ranking/musicRankingDetail/...) のHTMLから順位・ボーダー情報を抽出する
  */
 export function parseRankingDetailDoc(doc: Document): ParsedRankingDetailResult {
   const token = extractTokenFromDoc(doc);
@@ -249,7 +486,9 @@ export function parseRankingDetailDoc(doc: Document): ParsedRankingDetailResult 
     : null;
 
   // 自己順位の特定 (.rank_block_inner_mine が存在すれば100位以内ランクイン！)
-  const mineEl = doc.querySelector('.rank_block_inner_mine');
+  const mineEl =
+    doc.querySelector('.rank_block_inner_mine') ||
+    doc.querySelector('[class*="rank_block_inner_mine"]');
   let rank: number | null = null;
   let achievedAt: string | null = null;
   let myAjcCount: number | null = null;

@@ -54,6 +54,7 @@ export const ImportedChartRecordSchema = z.object({
   top100AjcCount: z.number().int().min(0).max(100).nullable().optional().default(null),
   rankingUpdatedAt: z.string().max(40).nullable().optional().default(null),
   rankingFetched: z.boolean(),
+  skippedLockedTop1: z.boolean().optional().default(false),
 });
 
 export const StagingPayloadSchema = z.object({

@@ -4,9 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  extractRankingDetailSwitchFields,
+  isMatchingRankingDetail,
+  isRankingDetailDoc,
   parseHomeDoc,
   parseLevelListDoc,
   parseRankingDetailDoc,
+  parseRankingListOrTopDoc,
 } from '../src/bookmarklet/parser';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -129,5 +133,88 @@ describe.skipIf(!fs.existsSync(sampleDir))(
     expect(res.border100Rank).toBe(70);
     expect(res.border100Score).toBe(1009994);
     expect(res.top100AjcCount).toBe(69);
+  });
+
+  it('ランキング詳細ページの真正性検証 (isRankingDetailDoc / isMatchingRankingDetail / extractRankingDetailSwitchFields) が機能する', () => {
+    const homeDoc = loadSampleDoc('ログイン直後.html');
+    const levelDoc = loadSampleDoc('レベル別一覧画面_Lv15.html');
+    const rankedDoc = loadSampleDoc('100位以内.html');
+    const outDoc = loadSampleDoc('100位圏外.html');
+
+    expect(isRankingDetailDoc(homeDoc)).toBe(false);
+    expect(isRankingDetailDoc(levelDoc)).toBe(false);
+    expect(isRankingDetailDoc(rankedDoc)).toBe(true);
+    expect(isRankingDetailDoc(outDoc)).toBe(true);
+
+    const parsedRanked = parseRankingDetailDoc(rankedDoc);
+    expect(isMatchingRankingDetail(rankedDoc, parsedRanked, 2967, 3)).toBe(true);
+    expect(isMatchingRankingDetail(rankedDoc, parsedRanked, 9999, 3)).toBe(false);
+    expect(isMatchingRankingDetail(rankedDoc, parsedRanked, 2967, 4)).toBe(false);
+    expect(isMatchingRankingDetail(homeDoc, parseRankingDetailDoc(homeDoc), 2967, 3)).toBe(false);
+
+    const switchFields = extractRankingDetailSwitchFields(rankedDoc);
+    expect(switchFields).toEqual({
+      category: '1',
+      region: '11',
+      genre: '5',
+      idx: '2967',
+      token: '3677c325f967d6800f7946a37ccec14b',
+    });
+  });
+
+  it('parseRankingListOrTopDoc が /ranking/ 一覧の region・genre・send{Diff}・楽曲遷移フォームを抽出できる', () => {
+    const win = new Window({ settings: { disableJavaScriptEvaluation: true } });
+    win.document.write(`<!DOCTYPE html><html><body>
+      <form action="" method="post">
+        <select name="category"><option value="1" selected>全国ランキング</option></select>
+        <select name="genre">
+          <option value="99">全ジャンル</option>
+          <option value="0">POPS &amp; ANIME</option>
+          <option value="5" selected>ORIGINAL</option>
+        </select>
+        <input type="hidden" name="region" value="11" />
+        <input type="hidden" name="token" value="tok123" />
+      </form>
+      <form action="https://new.chunithm-net.com/chuni-mobile/html/mobile/ranking/sendRankingDetail/" method="post">
+        <div class="musiclist_box">
+          <input type="hidden" name="idx" value="2967" />
+          <input type="hidden" name="genre" value="5" />
+          <input type="hidden" name="diff" value="3" />
+          <input type="hidden" name="token" value="tok123" />
+        </div>
+      </form>
+      <script>
+        function search(diff, obj) {
+          var form = $(obj).parents('form');
+          form.attr('action', 'https://new.chunithm-net.com/chuni-mobile/html/mobile/ranking/send'+diff);
+          form.submit();
+        }
+      </script>
+    </body></html>`);
+    const doc = win.document as unknown as Document;
+    const meta = parseRankingListOrTopDoc(doc);
+
+    expect(meta.token).toBe('tok123');
+    expect(meta.region).toBe('11');
+    expect(meta.genreOptions).toEqual([
+      { value: '99', label: '全ジャンル' },
+      { value: '0', label: 'POPS & ANIME' },
+      { value: '5', label: 'ORIGINAL' },
+    ]);
+    expect(meta.filterSendDiffPrefix).toBe(
+      'https://new.chunithm-net.com/chuni-mobile/html/mobile/ranking/send'
+    );
+    expect(meta.songForms).toHaveLength(1);
+    expect(meta.songForms[0]).toEqual({
+      idx: 2967,
+      diffNum: 3,
+      action: 'https://new.chunithm-net.com/chuni-mobile/html/mobile/ranking/sendRankingDetail/',
+      fields: {
+        idx: '2967',
+        genre: '5',
+        diff: '3',
+        token: 'tok123',
+      },
+    });
   });
 });

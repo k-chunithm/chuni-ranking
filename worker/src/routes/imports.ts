@@ -9,7 +9,10 @@ export const importRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 const STAGING_TTL_MS = 10 * 60 * 1000; // 10分
 const BATCH_CHUNK_SIZE = 60;
 
-async function computePlayerHash(player: StagingPayload['player']): Promise<string> {
+async function computePlayerHash(player: {
+  playerName: string;
+  friendCode?: string | null;
+}): Promise<string> {
   const raw = player.friendCode
     ? `fc:${player.friendCode.trim()}`
     : `name:${player.playerName.trim()}`;
@@ -87,6 +90,66 @@ export async function recalculateUserCachedStats(db: D1Database, username: strin
     .run();
 }
 
+const SkipHintsRequestSchema = z.object({
+  player: z.object({
+    playerName: z.string().min(1).max(64),
+    friendCode: z.string().max(32).nullable().optional(),
+  }),
+});
+
+/**
+ * POST /api/v1/imports/skip-hints
+ * ブックマークレット開始時に、既に「理論値(1,010,000)かつ1位」として記録済みの譜面キー一覧を返す
+ */
+importRoutes.post('/skip-hints', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = SkipHintsRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ lockedTop1Charts: [] });
+  }
+
+  const playerHash = await computePlayerHash(parsed.data.player);
+  const matchedUsers = await c.env.DB.prepare(
+    'SELECT username FROM users WHERE chuni_player_hash = ?'
+  )
+    .bind(playerHash)
+    .all<{ username: string }>();
+
+  const usernames = (matchedUsers.results || []).map((u) => u.username);
+  if (usernames.length === 0) {
+    return c.json({ lockedTop1Charts: [] });
+  }
+
+  // 同名プレイヤーが複数アカウント存在する稀なケースでも誤スキップしないよう積集合(全員が1位記録済の譜面のみ)をとる
+  const placeholders = usernames.map(() => '?').join(', ');
+  const rows = await c.env.DB.prepare(
+    `SELECT r.username, c.song_idx, c.difficulty
+     FROM user_latest_records r
+     JOIN charts c ON c.id = r.chart_id
+     WHERE r.username IN (${placeholders})
+       AND r.current_rank = 1
+       AND r.high_score = 1010000
+       AND c.is_target = 1`
+  )
+    .bind(...usernames)
+    .all<{ username: string; song_idx: number; difficulty: string }>();
+
+  const countByKey = new Map<string, number>();
+  for (const row of rows.results || []) {
+    const key = `${row.song_idx}:${row.difficulty}`;
+    countByKey.set(key, (countByKey.get(key) || 0) + 1);
+  }
+
+  const lockedTop1Charts: string[] = [];
+  for (const [key, cnt] of countByKey.entries()) {
+    if (cnt === usernames.length) {
+      lockedTop1Charts.push(key);
+    }
+  }
+
+  return c.json({ lockedTop1Charts });
+});
+
 /**
  * POST /api/v1/imports/staging
  * CHUNITHM-NET 上のブックマークレットから収集データを一時保存し、ワンタイムトークンを発行する
@@ -156,7 +219,13 @@ importRoutes.get('/staging/:token', async (c) => {
 
   const payload = JSON.parse(row.payload_json) as StagingPayload;
   const fetchedRecords = payload.records.filter((r) => r.rankingFetched);
-  const rankedInRecords = fetchedRecords.filter((r) => r.rank !== null);
+  const skippedTop1Records = payload.records.filter(
+    (r) => !r.rankingFetched && r.skippedLockedTop1
+  );
+  const rankedInRecords = [
+    ...fetchedRecords.filter((r) => r.rank !== null),
+    ...skippedTop1Records,
+  ];
 
   let playerMismatchWarning: {
     expectedPlayerName: string | null;
@@ -327,29 +396,32 @@ importRoutes.post('/commit', async (c) => {
     chartIdMap.set(`${cr.song_idx}:${cr.difficulty}`, cr.id);
   }
 
-  // 3. 既存の最新レコード取得 (差分算出用)
+  // 3. 既存の最新レコード取得 (差分算出および理論値1位スキップ分の引き継ぎ用)
+  interface PrevRecordRow {
+    chart_id: number;
+    current_rank: number | null;
+    best_ever_rank: number | null;
+    is_out_of_rank: number;
+    high_score: number;
+    my_ajc_count: number | null;
+    achieved_at: string | null;
+    top1_score: number | null;
+    border_100_rank: number | null;
+    border_100_score: number | null;
+    top100_ajc_count: number | null;
+    ranking_updated_at: string | null;
+  }
+
   const prevRows = await c.env.DB.prepare(
-    `SELECT chart_id, current_rank, best_ever_rank, is_out_of_rank, high_score
+    `SELECT chart_id, current_rank, best_ever_rank, is_out_of_rank, high_score,
+            my_ajc_count, achieved_at, top1_score, border_100_rank, border_100_score,
+            top100_ajc_count, ranking_updated_at
      FROM user_latest_records WHERE username = ?`
   )
     .bind(authUser)
-    .all<{
-      chart_id: number;
-      current_rank: number | null;
-      best_ever_rank: number | null;
-      is_out_of_rank: number;
-      high_score: number;
-    }>();
+    .all<PrevRecordRow>();
 
-  const prevMap = new Map<
-    number,
-    {
-      current_rank: number | null;
-      best_ever_rank: number | null;
-      is_out_of_rank: number;
-      high_score: number;
-    }
-  >();
+  const prevMap = new Map<number, PrevRecordRow>();
   for (const pr of prevRows.results || []) {
     prevMap.set(pr.chart_id, pr);
   }
@@ -390,42 +462,78 @@ importRoutes.post('/commit', async (c) => {
   };
 
   let fetchedChartCount = 0;
+  let skippedTop1Count = 0;
   let sessionRankedInCount = 0;
   let rankSum = 0;
 
-  // ランキング詳細を実際に取得したレコード、または未プレイ記録（highScore === 0）を反映する
+  // ランキング詳細を実際に取得したレコード、理論値1位確定スキップ分、または未プレイ記録（highScore === 0）を反映する
   // ※途中中断(isPartial)時に未取得だったプレイ済曲の既存順位を誤って消さないよう配慮
   for (const rec of payload.records) {
     const chartId = chartIdMap.get(`${rec.idx}:${rec.difficulty}`);
     if (!chartId) continue;
 
-    if (!rec.rankingFetched && rec.highScore > 0) {
+    const prev = prevMap.get(chartId);
+    const isCarriedOverTop1 = Boolean(
+      !rec.rankingFetched &&
+        rec.skippedLockedTop1 &&
+        rec.highScore === 1010000 &&
+        prev &&
+        prev.current_rank === 1 &&
+        prev.high_score === 1010000
+    );
+
+    if (!rec.rankingFetched && rec.highScore > 0 && !isCarriedOverTop1) {
       // 途中中断等でランキングページを未取得のプレイ済曲はスキップして既存キャッシュを保護
       continue;
     }
 
     if (rec.rankingFetched) {
       fetchedChartCount++;
+    } else if (isCarriedOverTop1) {
+      skippedTop1Count++;
     }
 
-    const prev = prevMap.get(chartId);
+    const effectiveRank = isCarriedOverTop1 ? 1 : rec.rank;
+    const effectiveIsOutOfRank = isCarriedOverTop1 ? false : rec.isOutOfRank;
+    const effectiveMyAjcCount = isCarriedOverTop1
+      ? (prev?.my_ajc_count ?? null)
+      : (rec.myAjcCount ?? null);
+    const effectiveAchievedAt = isCarriedOverTop1
+      ? (prev?.achieved_at ?? null)
+      : (rec.achievedAt ?? null);
+    const effectiveTop1Score = isCarriedOverTop1
+      ? (prev?.top1_score ?? 1010000)
+      : (rec.top1Score ?? null);
+    const effectiveBorder100Rank = isCarriedOverTop1
+      ? (prev?.border_100_rank ?? null)
+      : (rec.border100Rank ?? null);
+    const effectiveBorder100Score = isCarriedOverTop1
+      ? (prev?.border_100_score ?? null)
+      : (rec.border100Score ?? null);
+    const effectiveTop100AjcCount = isCarriedOverTop1
+      ? (prev?.top100_ajc_count ?? null)
+      : (rec.top100AjcCount ?? null);
+    const effectiveRankingUpdatedAt = isCarriedOverTop1
+      ? (prev?.ranking_updated_at ?? null)
+      : (rec.rankingUpdatedAt ?? null);
+
     const prevRank = prev ? prev.current_rank : null;
     const prevScore = prev ? prev.high_score : null;
 
     let rankDiff: number | null = null;
     let statusChange = 'OUT';
 
-    if (rec.rank !== null) {
+    if (effectiveRank !== null) {
       sessionRankedInCount++;
-      rankSum += rec.rank;
+      rankSum += effectiveRank;
       if (!prev || prevRank === null) {
         statusChange = 'NEW_IN';
-      } else if (rec.rank < prevRank) {
+      } else if (effectiveRank < prevRank) {
         statusChange = 'UP';
-        rankDiff = prevRank - rec.rank; // +値 = 順位上昇
-      } else if (rec.rank > prevRank) {
+        rankDiff = prevRank - effectiveRank; // +値 = 順位上昇
+      } else if (effectiveRank > prevRank) {
         statusChange = 'DOWN';
-        rankDiff = prevRank - rec.rank; // -値 = 順位下降
+        rankDiff = prevRank - effectiveRank; // -値 = 順位下降
       } else {
         statusChange = 'KEEP';
         rankDiff = 0;
@@ -437,10 +545,10 @@ importRoutes.post('/commit', async (c) => {
     }
 
     const bestEverRank =
-      rec.rank !== null
+      effectiveRank !== null
         ? prev?.best_ever_rank !== null && prev?.best_ever_rank !== undefined
-          ? Math.min(prev.best_ever_rank, rec.rank)
-          : rec.rank
+          ? Math.min(prev.best_ever_rank, effectiveRank)
+          : effectiveRank
         : (prev?.best_ever_rank ?? null);
 
     const diffItem: DiffItem = {
@@ -451,7 +559,7 @@ importRoutes.post('/commit', async (c) => {
       levelLabel: rec.levelLabel,
       imageId: rec.imageId ?? null,
       prevRank,
-      currentRank: rec.rank,
+      currentRank: effectiveRank,
       rankDiff,
       prevScore,
       currentScore: rec.highScore,
@@ -472,7 +580,7 @@ importRoutes.post('/commit', async (c) => {
       diffs.newIn.push(diffItem);
     }
 
-    const isOutInt = rec.isOutOfRank ? 1 : 0;
+    const isOutInt = effectiveIsOutOfRank ? 1 : 0;
 
     recordInserts.push(
       c.env.DB.prepare(
@@ -486,20 +594,20 @@ importRoutes.post('/commit', async (c) => {
         sessionId,
         authUser,
         chartId,
-        rec.rank,
+        effectiveRank,
         isOutInt,
         rec.highScore,
         rec.clearLamp || 'NONE',
         rec.comboLamp || 'NONE',
-        rec.myAjcCount ?? null,
-        rec.achievedAt ?? null,
-        rec.top1Score ?? null,
-        rec.border100Rank ?? null,
-        rec.border100Score ?? null,
-        rec.top100AjcCount ?? null,
+        effectiveMyAjcCount,
+        effectiveAchievedAt,
+        effectiveTop1Score,
+        effectiveBorder100Rank,
+        effectiveBorder100Score,
+        effectiveTop100AjcCount,
         rankDiff,
         statusChange,
-        rec.rankingUpdatedAt ?? null,
+        effectiveRankingUpdatedAt,
         nowIso
       )
     );
@@ -537,7 +645,7 @@ importRoutes.post('/commit', async (c) => {
         authUser,
         chartId,
         sessionId,
-        rec.rank,
+        effectiveRank,
         prevRank,
         bestEverRank,
         rankDiff,
@@ -547,13 +655,13 @@ importRoutes.post('/commit', async (c) => {
         prevScore,
         rec.clearLamp || 'NONE',
         rec.comboLamp || 'NONE',
-        rec.myAjcCount ?? null,
-        rec.achievedAt ?? null,
-        rec.top1Score ?? null,
-        rec.border100Rank ?? null,
-        rec.border100Score ?? null,
-        rec.top100AjcCount ?? null,
-        rec.rankingUpdatedAt ?? null,
+        effectiveMyAjcCount,
+        effectiveAchievedAt,
+        effectiveTop1Score,
+        effectiveBorder100Rank,
+        effectiveBorder100Score,
+        effectiveTop100AjcCount,
+        effectiveRankingUpdatedAt,
         nowIso
       )
     );
@@ -635,6 +743,7 @@ importRoutes.post('/commit', async (c) => {
     isFirstImport: prevMap.size === 0,
     summary: {
       fetchedChartCount,
+      skippedTop1Count,
       rankedInTotal: updatedUser?.ranked_in_total ?? sessionRankedInCount,
       rankedInDiff: prevMap.size > 0 ? totalRankedDiff : 0,
       newInCount: diffs.newIn.length,

@@ -191,6 +191,7 @@ export interface CommitImportResponse {
   isFirstImport: boolean;
   summary: {
     fetchedChartCount: number;
+    skippedTop1Count?: number;
     rankedInTotal: number;
     rankedInDiff: number;
     newInCount: number;

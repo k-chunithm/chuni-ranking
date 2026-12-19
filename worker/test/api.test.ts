@@ -455,4 +455,174 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     expect(js).toContain('http://localhost:5173');
     expect(js).toContain('new.chunithm-net.com');
   });
+
+  it('理論値(1,010,000)・1位記録済の譜面を /skip-hints で検出し、次回スキップ送信しても1位状態とメタデータが維持される', async () => {
+    const regRes = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'ajc_ranker',
+        password: 'password1234',
+        displayName: '理論値ランカー',
+        isPublic: true,
+      }),
+    });
+    const { token } = (await regRes.json()) as { token: string };
+
+    // 1回目: 理論値1位譜面 (idx=2718) と 25位譜面 (idx=2967) を通常保存
+    const stage1 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15', '15+'],
+        player: { playerName: 'けーテスト', rating: 17.32 },
+        records: [
+          {
+            idx: 2718,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'I Wanna',
+            artist: 'Artist A',
+            genre: 'ORIGINAL',
+            imageId: 'img_iwanna',
+            highScore: 1010000,
+            clearLamp: 'CATASTROPHY',
+            comboLamp: 'AJC',
+            rank: 1,
+            isOutOfRank: false,
+            myAjcCount: 3,
+            achievedAt: '2026/05/01 12:00',
+            top1Score: 1010000,
+            border100Rank: 90,
+            border100Score: 1009950,
+            top100AjcCount: 15,
+            rankingFetched: true,
+          },
+          {
+            idx: 2967,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'YOUNITHM',
+            artist: '大国奏音',
+            genre: 'ORIGINAL',
+            highScore: 1009967,
+            rank: 25,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: tok1 } = (await stage1.json()) as { importToken: string };
+    const commit1 = await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ importToken: tok1 }),
+    });
+    expect(commit1.status).toBe(200);
+
+    // 2. /skip-hints が 1,010,000 かつ 1位 の 2718:MASTER のみを返すこと
+    const hintsRes = await req('/api/v1/imports/skip-hints', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ player: { playerName: 'けーテスト' } }),
+    });
+    expect(hintsRes.status).toBe(200);
+    const hintsData = (await hintsRes.json()) as { lockedTop1Charts: string[] };
+    expect(hintsData.lockedTop1Charts).toEqual(['2718:MASTER']);
+
+    // 3. 2回目: 2718:MASTER を skippedLockedTop1=true でスキップ送信し、2967:MASTER は 20位に上昇
+    const stage2 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15', '15+'],
+        player: { playerName: 'けーテスト', rating: 17.32 },
+        records: [
+          {
+            idx: 2718,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'I Wanna',
+            highScore: 1010000,
+            clearLamp: 'CATASTROPHY',
+            comboLamp: 'AJC',
+            rank: 1,
+            isOutOfRank: false,
+            rankingFetched: false,
+            skippedLockedTop1: true,
+          },
+          {
+            idx: 2967,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'YOUNITHM',
+            highScore: 1009980,
+            rank: 20,
+            isOutOfRank: false,
+            rankingFetched: true,
+            skippedLockedTop1: false,
+          },
+        ],
+      }),
+    });
+    const { importToken: tok2 } = (await stage2.json()) as { importToken: string };
+    const commit2 = await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ importToken: tok2 }),
+    });
+    expect(commit2.status).toBe(200);
+    const commit2Data = (await commit2.json()) as {
+      summary: {
+        fetchedChartCount: number;
+        skippedTop1Count: number;
+        rankedInTotal: number;
+        rankedInDiff: number;
+        rankUpCount: number;
+        droppedOutCount: number;
+      };
+    };
+    expect(commit2Data.summary).toMatchObject({
+      fetchedChartCount: 1,
+      skippedTop1Count: 1,
+      rankedInTotal: 2,
+      rankedInDiff: 0,
+      rankUpCount: 1,
+      droppedOutCount: 0,
+    });
+
+    // スキップされた 2718:MASTER の 1位・達成日時・理論値回数・画像IDがそのまま維持されていること
+    const recRes = await req('/api/v1/users/ajc_ranker/records');
+    const { records } = (await recRes.json()) as {
+      records: Array<{
+        songIdx: number;
+        currentRank: number | null;
+        myAjcCount: number | null;
+        achievedAt: string | null;
+        imageId: string | null;
+      }>;
+    };
+    const iwanna = records.find((r) => r.songIdx === 2718)!;
+    expect(iwanna.currentRank).toBe(1);
+    expect(iwanna.myAjcCount).toBe(3);
+    expect(iwanna.achievedAt).toBe('2026/05/01 12:00');
+    expect(iwanna.imageId).toBe('img_iwanna');
+  });
 });
