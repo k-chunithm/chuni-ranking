@@ -1,0 +1,34 @@
+{
+  "workers_dev": true,
+  "preview_urls": false,
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "chuni-ranking-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-10",
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chuni-ranking-db",
+      "database_id": "1e79dbcb-79ae-409b-b11c-32cbd337ea29"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "IMAGE_BUCKET",
+      "bucket_name": "chuniforce-images"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "0 * * * *"
+    ]
+  },
+  "vars": {
+    "FRONTEND_URL": "https://chuni-ranking.pages.dev",
+    "ALLOWED_ORIGINS": "https://chuni-ranking.pages.dev, https://*.chuni-ranking.pages.dev, http://localhost:5173",
+    "FALLBACK_JACKET_BASE_URL": "https://chunirec-proxy.k-chunithm.workers.dev/jacket"
+  }
+}

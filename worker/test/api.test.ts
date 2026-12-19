@@ -1,0 +1,458 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { app } from '../src/index';
+import { Env } from '../src/types';
+
+/**
+ * Cloudflare D1 互換のインメモリ SQLite テストアダプタ
+ */
+function createMockD1(): D1Database {
+  const sqlite = new Database(':memory:');
+
+  class MockPreparedStatement {
+    constructor(
+      private sql: string,
+      private params: unknown[] = []
+    ) {}
+
+    bind(...values: unknown[]) {
+      return new MockPreparedStatement(this.sql, values);
+    }
+
+    async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+      const stmt = sqlite.prepare(this.sql);
+      const row = stmt.get(...this.params) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      if (colName) return (row[colName] as T) ?? null;
+      return row as T;
+    }
+
+    async all<T = Record<string, unknown>>(): Promise<{ results: T[]; success: boolean }> {
+      const stmt = sqlite.prepare(this.sql);
+      const rows = stmt.all(...this.params) as T[];
+      return { results: rows, success: true };
+    }
+
+    async run(): Promise<{ success: boolean; meta: Record<string, unknown> }> {
+      const stmt = sqlite.prepare(this.sql);
+      const info = stmt.run(...this.params);
+      return {
+        success: true,
+        meta: { changes: info.changes, last_row_id: Number(info.lastInsertRowid) },
+      };
+    }
+  }
+
+  return {
+    prepare(sql: string) {
+      return new MockPreparedStatement(sql) as unknown as D1PreparedStatement;
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      const results = [];
+      const tx = sqlite.transaction((stmts: MockPreparedStatement[]) => {
+        const out = [];
+        for (const s of stmts) {
+          const prepared = sqlite.prepare((s as unknown as { sql: string }).sql);
+          const params = (s as unknown as { params: unknown[] }).params;
+          if (/^\s*SELECT/i.test((s as unknown as { sql: string }).sql)) {
+            out.push({ results: prepared.all(...params), success: true });
+          } else {
+            const info = prepared.run(...params);
+            out.push({
+              success: true,
+              meta: { changes: info.changes, last_row_id: Number(info.lastInsertRowid) },
+            });
+          }
+        }
+        return out;
+      });
+      results.push(...tx(statements as unknown as MockPreparedStatement[]));
+      return results as unknown as D1Result[];
+    },
+    async exec(sql: string) {
+      sqlite.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+    async dump() {
+      return new ArrayBuffer(0);
+    },
+  } as unknown as D1Database;
+}
+
+describe('Worker API 結合テスト (認証・取り込み・推移・公開/非公開制御)', () => {
+  let env: Env;
+
+  beforeEach(() => {
+    env = {
+      DB: createMockD1(),
+      JWT_SECRET: 'unit-test-secret-key-at-least-32-chars',
+      FRONTEND_URL: 'http://localhost:5173',
+      ALLOWED_ORIGINS: 'http://localhost:5173',
+    };
+  });
+
+  async function req(path: string, init?: RequestInit) {
+    return app.request(`http://localhost:8787${path}`, init, env);
+  }
+
+  it('ユーザー登録 → ブックマークレット2回取り込み → 順位変動(UP/DOWN/NEW/DROPPED)と推移取得・2時点比較・履歴削除が正しく動作する', async () => {
+    // 1. アカウント登録
+    const regRes = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'Kei_Chuni',
+        password: 'securePassword123',
+        displayName: 'けー',
+        isPublic: true,
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { token } = (await regRes.json()) as { token: string };
+
+    // 2. 1回目のステージング送信 (YOUNITHM: 25位, Malkuth: 80位, I Wanna: 圏外)
+    const stage1 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15', '15+', '16'],
+        isPartial: false,
+        player: {
+          playerName: 'けー',
+          rating: 17.32,
+          honorText: '光炎万丈',
+        },
+        records: [
+          {
+            idx: 2967,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'YOUNITHM',
+            artist: '大国奏音',
+            imageId: 'a83a089481cb3703',
+            highScore: 1009967,
+            clearLamp: 'CATASTROPHY',
+            comboLamp: 'AJ',
+            rank: 25,
+            isOutOfRank: false,
+            achievedAt: '2026/06/03 16:00',
+            border100Rank: 93,
+            border100Score: 1009921,
+            top100AjcCount: 5,
+            rankingFetched: true,
+          },
+          {
+            idx: 3100,
+            difficulty: 'ULTIMA',
+            diffNum: 4,
+            levelCode: 24,
+            levelLabel: '16',
+            title: 'Test Lv16 Song',
+            artist: 'SEGA',
+            imageId: 'testimg16',
+            highScore: 1009500,
+            clearLamp: 'ABSOLUTE',
+            comboLamp: 'AJ',
+            rank: 80,
+            isOutOfRank: false,
+            border100Rank: 99,
+            border100Score: 1009400,
+            top100AjcCount: 1,
+            rankingFetched: true,
+          },
+          {
+            idx: 2718,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'I Wanna',
+            artist: 'Artist',
+            highScore: 1009800,
+            clearLamp: 'ABSOLUTE',
+            comboLamp: 'AJ',
+            rank: null,
+            isOutOfRank: true,
+            border100Rank: 95,
+            border100Score: 1009950,
+            top100AjcCount: 40,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    expect(stage1.status).toBe(200);
+    const { importToken: token1 } = (await stage1.json()) as { importToken: string };
+
+    const commit1 = await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ importToken: token1 }),
+    });
+    expect(commit1.status).toBe(200);
+    const commit1Data = (await commit1.json()) as {
+      sessionId: string;
+      summary: { rankedInTotal: number; newInCount: number };
+    };
+    expect(commit1Data.summary.rankedInTotal).toBe(2);
+    expect(commit1Data.summary.newInCount).toBe(2);
+
+    // 同じトークンの再利用は 410 Gone で拒否されること
+    const replayRes = await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ importToken: token1 }),
+    });
+    expect(replayRes.status).toBe(410);
+
+    // 3. 2回目のステージング送信 (YOUNITHM: 25位->18位 UP, Test Lv16: 80位->圏外 DROPPED_OUT, I Wanna: 圏外->60位 NEW_IN)
+    const stage2 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15', '15+', '16'],
+        isPartial: false,
+        player: { playerName: 'けー', rating: 17.35 },
+        records: [
+          {
+            idx: 2967,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'YOUNITHM',
+            highScore: 1009980,
+            clearLamp: 'CATASTROPHY',
+            comboLamp: 'AJ',
+            rank: 18,
+            isOutOfRank: false,
+            border100Score: 1009930,
+            rankingFetched: true,
+          },
+          {
+            idx: 3100,
+            difficulty: 'ULTIMA',
+            diffNum: 4,
+            levelCode: 24,
+            levelLabel: '16',
+            title: 'Test Lv16 Song',
+            highScore: 1009500,
+            clearLamp: 'ABSOLUTE',
+            comboLamp: 'AJ',
+            rank: null,
+            isOutOfRank: true,
+            border100Score: 1009550,
+            rankingFetched: true,
+          },
+          {
+            idx: 2718,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'I Wanna',
+            highScore: 1009990,
+            clearLamp: 'CATASTROPHY',
+            comboLamp: 'AJ',
+            rank: 60,
+            isOutOfRank: false,
+            border100Score: 1009955,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: token2 } = (await stage2.json()) as { importToken: string };
+
+    const commit2 = await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ importToken: token2 }),
+    });
+    expect(commit2.status).toBe(200);
+    const commit2Data = (await commit2.json()) as {
+      sessionId: string;
+      summary: {
+        rankedInTotal: number;
+        newInCount: number;
+        rankUpCount: number;
+        droppedOutCount: number;
+        pbUpdatedCount: number;
+      };
+    };
+    expect(commit2Data.summary.rankedInTotal).toBe(2);
+    expect(commit2Data.summary.newInCount).toBe(1);
+    expect(commit2Data.summary.rankUpCount).toBe(1);
+    expect(commit2Data.summary.droppedOutCount).toBe(1);
+    expect(commit2Data.summary.pbUpdatedCount).toBe(2);
+
+    // 4. 最新レコード一覧と推移グラフデータ検証
+    const recRes = await req('/api/v1/users/kei_chuni/records');
+    expect(recRes.status).toBe(200);
+    const { records } = (await recRes.json()) as {
+      records: Array<{
+        chartId: number;
+        title: string;
+        imageId: string | null;
+        currentRank: number | null;
+        prevRank: number | null;
+        bestEverRank: number | null;
+        rankDiff: number | null;
+        pointsToBorder: number | null;
+      }>;
+    };
+    const younithm = records.find((r) => r.title === 'YOUNITHM')!;
+    expect(younithm.currentRank).toBe(18);
+    expect(younithm.prevRank).toBe(25);
+    expect(younithm.bestEverRank).toBe(18);
+    expect(younithm.rankDiff).toBe(7); // +7位上昇
+    // 2回目で imageId 無しでも1回目の imageId が保持されていること
+    expect(younithm.imageId).toBe('a83a089481cb3703');
+
+    const lv16Rec = records.find((r) => r.title === 'Test Lv16 Song')!;
+    expect(lv16Rec.currentRank).toBeNull();
+    expect(lv16Rec.bestEverRank).toBe(80); // 過去最高順位は80位として残る
+    expect(lv16Rec.pointsToBorder).toBe(50); // 1,009,550 - 1,009,500 = あと50点
+
+    // 5. 単曲の順位推移履歴取得
+    const histRes = await req(`/api/v1/users/kei_chuni/charts/${younithm.chartId}/history`);
+    expect(histRes.status).toBe(200);
+    const histData = (await histRes.json()) as {
+      history: Array<{ rank: number | null; highScore: number }>;
+    };
+    expect(histData.history.map((h) => h.rank)).toEqual([25, 18]);
+
+    // 6. 2時点比較 (session1 vs session2)
+    const cmpRes = await req(
+      `/api/v1/users/kei_chuni/compare?from=${commit1Data.sessionId}&to=${commit2Data.sessionId}`
+    );
+    expect(cmpRes.status).toBe(200);
+    const cmpData = (await cmpRes.json()) as { comparisons: unknown[] };
+    expect(cmpData.comparisons.length).toBe(3);
+
+    // 7. 別プレイヤーデータの誤上書き防止チェック (409 Conflict)
+    const stageOther = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['16'],
+        player: { playerName: '別人のAime' },
+        records: [
+          {
+            idx: 3100,
+            difficulty: 'ULTIMA',
+            diffNum: 4,
+            levelCode: 24,
+            levelLabel: '16',
+            title: 'Test Lv16 Song',
+            highScore: 1010000,
+            rank: 1,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: otherToken } = (await stageOther.json()) as { importToken: string };
+    const mismatchCommit = await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ importToken: otherToken }),
+    });
+    expect(mismatchCommit.status).toBe(409);
+
+    // 8. 2回目の履歴を削除すると1回目の状態 (YOUNITHM 25位) に再構築されること
+    const delSessionRes = await req(
+      `/api/v1/users/kei_chuni/sessions/${commit2Data.sessionId}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    expect(delSessionRes.status).toBe(200);
+
+    const recAfterDel = await req('/api/v1/users/kei_chuni/records');
+    const { records: recordsAfter } = (await recAfterDel.json()) as {
+      records: Array<{ title: string; currentRank: number | null }>;
+    };
+    expect(recordsAfter.find((r) => r.title === 'YOUNITHM')?.currentRank).toBe(25);
+  });
+
+  it('非公開設定 (is_public = false) のユーザーは一覧に一切出ず、他人・未ログインからの閲覧が 403 で完全遮断される', async () => {
+    const regSecret = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'secret_player',
+        password: 'password1234',
+        displayName: '非公開ランカー',
+        isPublic: false,
+      }),
+    });
+    const { token: secretToken } = (await regSecret.json()) as { token: string };
+
+    const regOther = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'public_player',
+        password: 'password1234',
+        displayName: '公開ランカー',
+        isPublic: true,
+      }),
+    });
+    const { token: otherToken } = (await regOther.json()) as { token: string };
+
+    // 1. 公開プレイヤー一覧には public_player のみ含まれ、secret_player は除外される
+    const listRes = await req('/api/v1/users');
+    const { users } = (await listRes.json()) as { users: Array<{ username: string }> };
+    expect(users.map((u) => u.username)).toEqual(['public_player']);
+
+    // 2. 未ログインおよび他ユーザーからのアクセスは 403 で遮断される
+    const guestView = await req('/api/v1/users/secret_player');
+    expect(guestView.status).toBe(403);
+
+    const otherView = await req('/api/v1/users/secret_player', {
+      headers: { Authorization: `Bearer ${otherToken}` },
+    });
+    expect(otherView.status).toBe(403);
+
+    const otherRecordsView = await req('/api/v1/users/secret_player/records', {
+      headers: { Authorization: `Bearer ${otherToken}` },
+    });
+    expect(otherRecordsView.status).toBe(403);
+
+    // 3. 本人からは正常に閲覧できる
+    const ownerView = await req('/api/v1/users/secret_player', {
+      headers: { Authorization: `Bearer ${secretToken}` },
+    });
+    expect(ownerView.status).toBe(200);
+  });
+
+  it('/bm/loader.js がランタイムURL注入済みのJavaScriptを返す', async () => {
+    const res = await req('/bm/loader.js');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toContain('application/javascript');
+    const js = await res.text();
+    expect(js).toContain('http://localhost:8787');
+    expect(js).toContain('http://localhost:5173');
+    expect(js).toContain('new.chunithm-net.com');
+  });
+});

@@ -1,0 +1,357 @@
+import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  CheckCircle2,
+  LogIn,
+  Sparkles,
+  UserPlus,
+} from 'lucide-react';
+import { api, ApiError, getJacketUrl } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import type { CommitImportResponse, DiffItem, StagingPreviewResponse } from '../lib/types';
+
+function DiffSection({
+  title,
+  badgeClass,
+  items,
+}: {
+  title: string;
+  badgeClass: string;
+  items: DiffItem[];
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+      <h3 className="mb-3 flex items-center gap-2 text-sm font-black text-white">
+        <span className={`rounded-md px-2 py-0.5 text-xs ${badgeClass}`}>{items.length}</span>
+        <span>{title}</span>
+      </h3>
+      <div className="divide-y divide-slate-800/80">
+        {items.map((item) => (
+          <div key={item.chartId} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+            <div className="flex min-w-0 items-center gap-3">
+              <img
+                src={getJacketUrl(item.imageId)}
+                alt=""
+                width={38}
+                height={38}
+                className="h-9 w-9 shrink-0 rounded-lg border border-slate-700 object-cover"
+              />
+              <div className="min-w-0">
+                <div className="truncate font-bold text-white">{item.title}</div>
+                <div className="text-xs text-slate-400">
+                  {item.difficulty} / Lv.{item.levelLabel}
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0 text-right">
+              <div className="font-bold text-white">
+                {item.prevRank !== null ? `${item.prevRank}位` : '圏外'} &rarr;{' '}
+                <span className="text-sky-300">
+                  {item.currentRank !== null ? `${item.currentRank}位` : '圏外'}
+                </span>
+                {item.rankDiff !== null && item.rankDiff !== 0 && (
+                  <span
+                    className={`ml-1.5 text-xs ${
+                      item.rankDiff > 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    ({item.rankDiff > 0 ? `+${item.rankDiff}` : item.rankDiff})
+                  </span>
+                )}
+              </div>
+              <div className="font-mono text-xs text-slate-400">
+                {item.currentScore.toLocaleString('ja-JP')}
+                {item.scoreDiff !== null && item.scoreDiff > 0 && (
+                  <span className="ml-1 text-emerald-400">
+                    (+{item.scoreDiff.toLocaleString('ja-JP')})
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ImportPage() {
+  const { user, loading: authLoading, refreshUser } = useAuth();
+  const [searchParams] = useSearchParams();
+  const token = searchParams.get('token') || '';
+
+  const [preview, setPreview] = useState<StagingPreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [committing, setCommitting] = useState(false);
+  const [commitResult, setCommitResult] = useState<CommitImportResponse | null>(null);
+  const [needsForceConfirm, setNeedsForceConfirm] = useState(false);
+
+  useEffect(() => {
+    if (!token) {
+      setError('取り込みトークンが指定されていません。CHUNITHM-NET 上でブックマークレットを実行してください。');
+      setPreviewLoading(false);
+      return;
+    }
+    if (authLoading) return;
+
+    setPreviewLoading(true);
+    setError(null);
+    api
+      .getStagingPreview(token)
+      .then((res) => {
+        setPreview(res);
+        if (res.playerMismatchWarning) {
+          setNeedsForceConfirm(true);
+        }
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '一時データの読み込みに失敗しました');
+      })
+      .finally(() => setPreviewLoading(false));
+  }, [token, authLoading, user]);
+
+  const handleCommit = async (forceOverride = false) => {
+    if (!token) return;
+    setCommitting(true);
+    setError(null);
+    try {
+      const res = await api.commitStaging(token, forceOverride);
+      setCommitResult(res);
+      await refreshUser();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'PLAYER_MISMATCH') {
+        setNeedsForceConfirm(true);
+      }
+      setError(err instanceof Error ? err.message : 'データの保存に失敗しました');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const currentRedirect = `/import?token=${encodeURIComponent(token)}`;
+
+  if (previewLoading || authLoading) {
+    return (
+      <div className="py-16 text-center text-sm text-slate-400">
+        取得したランキングデータを確認しています...
+      </div>
+    );
+  }
+
+  // 保存完了後の差分レポート表示
+  if (commitResult) {
+    const s = commitResult.summary;
+    return (
+      <div className="mx-auto max-w-3xl space-y-6">
+        <div className="rounded-2xl border border-emerald-500/40 bg-gradient-to-br from-emerald-500/15 to-slate-900 p-6">
+          <div className="flex items-center gap-2.5 text-emerald-300">
+            <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
+            <h1 className="text-xl font-black text-white sm:text-2xl">
+              ランキングデータの保存が完了しました！
+            </h1>
+          </div>
+
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl bg-slate-950/70 p-3.5">
+              <div className="text-xs text-slate-400">現在のTOP100総数</div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-2xl font-black text-white">{s.rankedInTotal}</span>
+                {!commitResult.isFirstImport && s.rankedInDiff !== 0 && (
+                  <span
+                    className={`text-xs font-bold ${
+                      s.rankedInDiff > 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    ({s.rankedInDiff > 0 ? `+${s.rankedInDiff}` : s.rankedInDiff})
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/70 p-3.5">
+              <div className="text-xs text-slate-400">新規ランクイン</div>
+              <div className="mt-1 flex items-center gap-1 text-2xl font-black text-emerald-300">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                <span>{s.newInCount}</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/70 p-3.5">
+              <div className="text-xs text-slate-400">順位上昇 (UP)</div>
+              <div className="mt-1 flex items-center gap-1 text-2xl font-black text-sky-300">
+                <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                <span>{s.rankUpCount}</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/70 p-3.5">
+              <div className="text-xs text-slate-400">順位下降 / 圏外落ち</div>
+              <div className="mt-1 flex items-center gap-1 text-2xl font-black text-rose-300">
+                <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                <span>{s.rankDownCount + s.droppedOutCount}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-wrap gap-3">
+            <Link
+              to="/mypage"
+              className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-5 py-3 text-sm font-black text-slate-950 transition hover:bg-sky-400"
+            >
+              <span>マイページで全譜面を確認する</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+            <Link
+              to="/mypage/history"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-bold text-slate-200 transition hover:bg-slate-800"
+            >
+              <span>実行履歴・過去比較へ</span>
+            </Link>
+          </div>
+        </div>
+
+        <DiffSection
+          title="新規ランクイン譜面"
+          badgeClass="bg-emerald-500/20 text-emerald-300"
+          items={commitResult.diffs.newIn}
+        />
+        <DiffSection
+          title="順位が上昇した譜面"
+          badgeClass="bg-sky-500/20 text-sky-300"
+          items={commitResult.diffs.rankUp}
+        />
+        <DiffSection
+          title="順位が下降した譜面"
+          badgeClass="bg-amber-500/20 text-amber-300"
+          items={commitResult.diffs.rankDown}
+        />
+        <DiffSection
+          title="100位圏外になった譜面"
+          badgeClass="bg-rose-500/20 text-rose-300"
+          items={commitResult.diffs.droppedOut}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-xl space-y-6 py-4">
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-6 shadow-xl">
+        <h1 className="text-xl font-black text-white sm:text-2xl">
+          ブックマークレット取得データの取り込み
+        </h1>
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 rounded-xl border border-rose-500/40 bg-rose-950/50 p-4 text-sm text-rose-200"
+          >
+            {error}
+          </div>
+        )}
+
+        {preview && (
+          <div className="mt-5 space-y-5">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-4 space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-slate-400">プレイヤー名</span>
+                <span className="font-bold text-white">{preview.player.playerName}</span>
+              </div>
+              {preview.player.rating !== null && (
+                <div className="flex justify-between">
+                  <span className="text-slate-400">RATING</span>
+                  <span className="font-mono font-bold text-amber-300">
+                    {preview.player.rating.toFixed(2)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-slate-400">取得対象レベル</span>
+                <span className="font-bold text-slate-200">
+                  Lv.{preview.targetLevels.join(' / Lv.')}
+                  {preview.isPartial ? '（途中中断分）' : ''}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">ランキング取得済譜面数</span>
+                <span className="font-bold text-white">
+                  {preview.summary.fetchedCharts} 譜面
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">今回検出したTOP100ランクイン数</span>
+                <span className="font-black text-sky-300">
+                  {preview.summary.rankedInCount} 譜面
+                </span>
+              </div>
+            </div>
+
+            {!user ? (
+              <div className="space-y-3 rounded-xl border border-sky-500/30 bg-sky-500/10 p-4">
+                <p className="text-sm font-semibold text-sky-100">
+                  このデータをマイページに保存するには、ログインまたは新規アカウント作成を行ってください（ログイン後、自動的にこの画面へ戻ります）。
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <Link
+                    to={`/login?redirect=${encodeURIComponent(currentRedirect)}`}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 py-3 text-sm font-black text-slate-950 hover:bg-sky-400"
+                  >
+                    <LogIn className="h-4 w-4" aria-hidden="true" />
+                    <span>ログインして保存</span>
+                  </Link>
+                  <Link
+                    to={`/signup?redirect=${encodeURIComponent(currentRedirect)}`}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-bold text-white hover:bg-slate-800"
+                  >
+                    <UserPlus className="h-4 w-4" aria-hidden="true" />
+                    <span>新規登録して保存</span>
+                  </Link>
+                </div>
+              </div>
+            ) : needsForceConfirm ? (
+              <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-950/40 p-4">
+                <div className="flex items-start gap-2.5 text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                  <div className="text-xs leading-relaxed">
+                    <div className="font-bold text-sm">プレイヤー名不一致の確認</div>
+                    このアカウントには以前「<b>{preview.playerMismatchWarning?.expectedPlayerName}</b>
+                    」のデータが登録されていますが、今回のデータは「
+                    <b>{preview.player.playerName}</b>
+                    」です。ご自身の改名等であればそのまま保存できます。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={committing}
+                  onClick={() => handleCommit(true)}
+                  className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-black text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
+                >
+                  {committing ? '保存中...' : '自分のデータとして上書き保存する'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={committing}
+                onClick={() => handleCommit(false)}
+                className="w-full rounded-xl bg-sky-500 px-4 py-3.5 text-base font-black text-slate-950 shadow-lg shadow-sky-500/20 transition hover:bg-sky-400 disabled:opacity-50"
+              >
+                {committing
+                  ? 'マイページへ保存・差分を計算中...'
+                  : `${user.displayName} (@${user.username}) に保存する`}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

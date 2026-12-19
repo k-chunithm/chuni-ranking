@@ -1,0 +1,19 @@
+{
+  "name": "chuni-ranking-tracker",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "worker",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:worker": "node worker/scripts/build-bookmarklet.mjs && wrangler dev --config worker/wrangler.jsonc --port 8787",
+    "dev:frontend": "vite frontend --port 5173",
+    "build:bm": "node worker/scripts/build-bookmarklet.mjs",
+    "build:pages": "tsc -p frontend/tsconfig.json && vite build frontend",
+    "build": "node worker/scripts/build-bookmarklet.mjs && tsc -p worker/tsconfig.json && tsc -p frontend/tsconfig.json && vite build frontend",
+    "test": "node worker/scripts/build-bookmarklet.mjs && vitest run --root worker",
+    "db:migrate:local": "wrangler d1 execute chuni-ranking-db --config worker/wrangler.jsonc --local --file=./worker/migrations/0001_initial.sql",
+    "db:migrate:remote": "wrangler d1 execute chuni-ranking-db --config worker/wrangler.jsonc --remote --file=./worker/migrations/0001_initial.sql"
+  }
+}

@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+/* Modern Web Guidance: Native <dialog> scroll containment & backdrop styling */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+/* Modern Web Guidance: Container query context for responsive data tables */
+.table-container-region {
+  container-type: inline-size;
+}
+
+/* Visually hidden live status region (accessible to screen readers without display:none) */
+.sr-status-region {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
