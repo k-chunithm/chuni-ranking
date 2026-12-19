@@ -625,4 +625,124 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     expect(iwanna.achievedAt).toBe('2026/05/01 12:00');
     expect(iwanna.imageId).toBe('img_iwanna');
   });
+
+  it('サイトアクセスパスワード制限を有効化・更新すると未認証アクセスや旧トークンを遮断し、管理者のみ変更できる', async () => {
+    // 1. 管理者 (k_chunithm) と一般ユーザー (friend_user) を作成
+    const adminReg = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'k_chunithm',
+        password: 'password1234',
+        displayName: 'けー',
+        isPublic: true,
+      }),
+    });
+    const adminData = (await adminReg.json()) as {
+      token: string;
+      user: { isAdmin: boolean };
+    };
+    expect(adminData.user.isAdmin).toBe(true);
+
+    const friendReg = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'friend_user',
+        password: 'password1234',
+        displayName: 'フレンド',
+        isPublic: true,
+      }),
+    });
+    const friendData = (await friendReg.json()) as {
+      token: string;
+      user: { isAdmin: boolean };
+    };
+    expect(friendData.user.isAdmin).toBe(false);
+
+    // 一般ユーザーからは管理エンドポイントが 403 で拒否されること
+    const forbiddenAdmin = await req('/api/v1/site-gate/admin', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${friendData.token}`,
+      },
+      body: JSON.stringify({ enabled: true, password: 'hacked' }),
+    });
+    expect(forbiddenAdmin.status).toBe(403);
+
+    // 2. 管理者がサイトパスワードを設定・有効化
+    const enableRes = await req('/api/v1/site-gate/admin', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminData.token}`,
+      },
+      body: JSON.stringify({ enabled: true, password: 'friends_pass_1' }),
+    });
+    expect(enableRes.status).toBe(200);
+
+    // 3. パスワード未入力のアクセスは 401 (SITE_ACCESS_REQUIRED) で遮断されること
+    const blockedUsers = await req('/api/v1/users');
+    expect(blockedUsers.status).toBe(401);
+    const blockedBody = (await blockedUsers.json()) as { code: string };
+    expect(blockedBody.code).toBe('SITE_ACCESS_REQUIRED');
+
+    // ブックマークレット配信 (/bm/loader.js) は CHUNITHM-NET 上から動作できるよう継続許可されること
+    const bmRes = await req('/bm/loader.js');
+    expect(bmRes.status).toBe(200);
+
+    // 4. 誤ったパスワードでは解除できず、正しいパスワードでトークンが発行されること
+    const wrongUnlock = await req('/api/v1/site-gate/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong_pw' }),
+    });
+    expect(wrongUnlock.status).toBe(401);
+
+    const okUnlock = await req('/api/v1/site-gate/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'friends_pass_1' }),
+    });
+    expect(okUnlock.status).toBe(200);
+    const { siteAccessToken: tokenV1 } = (await okUnlock.json()) as {
+      siteAccessToken: string;
+    };
+
+    const allowedUsers = await req('/api/v1/users', {
+      headers: { 'X-Site-Access-Token': tokenV1 },
+    });
+    expect(allowedUsers.status).toBe(200);
+
+    // 5. 管理者がサイトパスワードを変更すると、旧トークン (tokenV1) は即座に無効化されること
+    const rotateRes = await req('/api/v1/site-gate/admin', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminData.token}`,
+      },
+      body: JSON.stringify({ enabled: true, password: 'friends_pass_2' }),
+    });
+    expect(rotateRes.status).toBe(200);
+
+    const oldTokenTry = await req('/api/v1/users', {
+      headers: { 'X-Site-Access-Token': tokenV1 },
+    });
+    expect(oldTokenTry.status).toBe(401);
+
+    const okUnlockV2 = await req('/api/v1/site-gate/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'friends_pass_2' }),
+    });
+    expect(okUnlockV2.status).toBe(200);
+    const { siteAccessToken: tokenV2 } = (await okUnlockV2.json()) as {
+      siteAccessToken: string;
+    };
+    const allowedUsersV2 = await req('/api/v1/users', {
+      headers: { 'X-Site-Access-Token': tokenV2 },
+    });
+    expect(allowedUsersV2.status).toBe(200);
+  });
 });

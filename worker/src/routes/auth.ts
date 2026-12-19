@@ -8,6 +8,7 @@ import {
   timingSafeEqualHex,
 } from '../crypto';
 import { requireAuthUser } from '../middleware';
+import { isAdminUser } from './siteGate';
 
 export const authRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -95,6 +96,7 @@ authRoutes.post('/register', async (c) => {
         isPublic: Boolean(isPublic),
         chuniPlayerName: null,
         hasBoundPlayer: false,
+        isAdmin: isAdminUser(c.env, username),
       },
     },
     201
@@ -148,6 +150,7 @@ authRoutes.post('/login', async (c) => {
       isPublic: row.is_public === 1,
       chuniPlayerName: row.chuni_player_name,
       hasBoundPlayer: Boolean(row.chuni_player_hash),
+      isAdmin: isAdminUser(c.env, row.username),
     },
   });
 });
@@ -191,6 +194,7 @@ authRoutes.get('/me', async (c) => {
       rankedInTotal: row.ranked_in_total,
       lastImportedAt: row.last_imported_at,
       createdAt: row.created_at,
+      isAdmin: isAdminUser(c.env, row.username),
     },
   });
 });

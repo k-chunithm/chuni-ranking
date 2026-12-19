@@ -122,6 +122,11 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_latest_user_rank
     ON user_latest_records(username, current_rank ASC, high_score DESC)`,
+  `CREATE TABLE IF NOT EXISTS site_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
 ];
 
 export async function ensureDbInitialized(db: D1Database): Promise<void> {
@@ -130,7 +135,7 @@ export async function ensureDbInitialized(db: D1Database): Promise<void> {
   if (!isNodeTest && isolateSchemaChecked) return;
 
   const marker = await db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_latest_user_rank'")
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'site_settings'")
     .first();
 
   if (!marker) {

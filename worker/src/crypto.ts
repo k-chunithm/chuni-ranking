@@ -136,3 +136,70 @@ export async function verifyJwt(
     return null;
   }
 }
+
+const SITE_ACCESS_EXPIRES_SEC = 60 * 60 * 24 * 90; // 90日（パスワード変更時は ver 不一致で即時失効）
+
+export async function signSiteAccessToken(versionKey: string, secret: string): Promise<string> {
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured');
+  }
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'SAT' }));
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      purpose: 'site_access',
+      ver: versionKey,
+      iat: now,
+      exp: now + SITE_ACCESS_EXPIRES_SEC,
+    })
+  );
+  const msg = `${header}.${payload}`;
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(msg));
+  return `${msg}.${base64UrlEncode(new Uint8Array(sig))}`;
+}
+
+export async function verifySiteAccessToken(
+  token: string,
+  expectedVersionKey: string,
+  secret: string
+): Promise<boolean> {
+  if (!token || !expectedVersionKey || !secret) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  const [h, p, s] = parts;
+  try {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlDecode(s);
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes.buffer as ArrayBuffer,
+      enc.encode(`${h}.${p}`)
+    );
+    if (!valid) return false;
+    const payloadJson = new TextDecoder().decode(base64UrlDecode(p));
+    const payload = JSON.parse(payloadJson);
+    if (payload.purpose !== 'site_access' || payload.ver !== expectedVersionKey) return false;
+    if (typeof payload.exp !== 'number' || payload.exp < Math.floor(Date.now() / 1000)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

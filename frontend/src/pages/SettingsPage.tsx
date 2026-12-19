@@ -1,7 +1,17 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Globe, KeyRound, Lock, Save, Trash2, Unlink } from 'lucide-react';
-import { api } from '../lib/api';
+import {
+  Eye,
+  EyeOff,
+  Globe,
+  KeyRound,
+  Lock,
+  Save,
+  ShieldCheck,
+  Trash2,
+  Unlink,
+} from 'lucide-react';
+import { api, setStoredSiteAccessToken } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 
 export function SettingsPage() {
@@ -21,12 +31,35 @@ export function SettingsPage() {
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const deleteTitleId = useId();
 
+  // 管理者専用: サイト全体アクセスパスワード管理ステート
+  const [gateLoading, setGateLoading] = useState(false);
+  const [gateEnabled, setGateEnabled] = useState(false);
+  const [gateHasSavedPw, setGateHasSavedPw] = useState(false);
+  const [gateUpdatedAt, setGateUpdatedAt] = useState<string | null>(null);
+  const [sitePasswordInput, setSitePasswordInput] = useState('');
+  const [showSitePassword, setShowSitePassword] = useState(false);
+  const [savingGate, setSavingGate] = useState(false);
+
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     if (user) {
       setDisplayName(user.displayName);
       setIsPublic(user.isPublic);
+      if (user.isAdmin) {
+        setGateLoading(true);
+        api
+          .getSiteGateAdminConfig()
+          .then((cfg) => {
+            setGateEnabled(cfg.enabled);
+            setGateHasSavedPw(cfg.hasSavedPassword);
+            setGateUpdatedAt(cfg.updatedAt);
+          })
+          .catch(() => {
+            // 読み込み失敗時は無視
+          })
+          .finally(() => setGateLoading(false));
+      }
     }
   }, [user]);
 
@@ -36,6 +69,57 @@ export function SettingsPage() {
   if (!user) {
     return <Navigate to="/login?redirect=/settings" replace />;
   }
+
+  const handleSaveSiteGate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingGate(true);
+    setMessage(null);
+    try {
+      const res = await api.updateSiteGateAdminConfig({
+        enabled: true,
+        password: sitePasswordInput,
+      });
+      setStoredSiteAccessToken(res.siteAccessToken);
+      setGateEnabled(res.enabled);
+      setGateHasSavedPw(res.hasSavedPassword);
+      setGateUpdatedAt(res.updatedAt);
+      setSitePasswordInput('');
+      setMessage({
+        type: 'ok',
+        text: 'サイトアクセスパスワードを更新しました（古いパスワードで入室していた端末は再入力が必要になります）。',
+      });
+    } catch (err) {
+      setMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'サイトパスワードの更新に失敗しました',
+      });
+    } finally {
+      setSavingGate(false);
+    }
+  };
+
+  const handleDisableSiteGate = async () => {
+    setSavingGate(true);
+    setMessage(null);
+    try {
+      const res = await api.updateSiteGateAdminConfig({ enabled: false });
+      setStoredSiteAccessToken(null);
+      setGateEnabled(res.enabled);
+      setGateHasSavedPw(res.hasSavedPassword);
+      setGateUpdatedAt(res.updatedAt);
+      setMessage({
+        type: 'ok',
+        text: 'サイトのアクセスパスワード制限を解除しました（誰でもアクセス可能な状態です）。',
+      });
+    } catch (err) {
+      setMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : '制限解除に失敗しました',
+      });
+    } finally {
+      setSavingGate(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,6 +215,115 @@ export function SettingsPage() {
         >
           {message.text}
         </div>
+      )}
+
+      {/* 管理者専用: サイト全体アクセスパスワード（友達限定公開）設定 */}
+      {user.isAdmin && (
+        <form
+          onSubmit={handleSaveSiteGate}
+          className="rounded-2xl border border-sky-500/40 bg-gradient-to-br from-sky-950/30 to-slate-900/95 p-6 space-y-4 shadow-lg"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-base font-black text-white">
+              <ShieldCheck className="h-5 w-5 text-sky-400" aria-hidden="true" />
+              <span>サイトアクセス制限（友達限定パスワード）</span>
+            </h2>
+            {gateLoading ? (
+              <span className="text-xs text-slate-400">状態確認中...</span>
+            ) : gateEnabled ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-0.5 text-xs font-bold text-emerald-300">
+                <Lock className="h-3 w-3" aria-hidden="true" /> パスワード制限：有効
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800 px-3 py-0.5 text-xs font-bold text-slate-300">
+                <Globe className="h-3 w-3" aria-hidden="true" /> パスワード制限：無効（一般公開）
+              </span>
+            )}
+          </div>
+
+          <p className="text-xs leading-relaxed text-slate-300">
+            設定すると、サイトを開く全員にアクセスパスワード（合言葉）の入力を求めます。パスワードを変更すると、古いパスワードで入室済みのブラウザも即座に再入力が必要になります。
+          </p>
+
+          {gateUpdatedAt && (
+            <div className="text-xs text-slate-400">
+              最終更新: {new Date(gateUpdatedAt).toLocaleString('ja-JP')}
+            </div>
+          )}
+
+          <div>
+            <label
+              htmlFor="admin-site-password"
+              className="mb-1.5 block text-xs font-bold text-slate-200"
+            >
+              {gateEnabled
+                ? '新しいサイトアクセスパスワード（4文字以上）'
+                : '設定するサイトアクセスパスワード（4文字以上）'}
+            </label>
+            <div className="relative">
+              <input
+                id="admin-site-password"
+                name="site-access-new-password"
+                type={showSitePassword ? 'text' : 'password'}
+                autoComplete="off"
+                minLength={4}
+                maxLength={72}
+                value={sitePasswordInput}
+                onChange={(e) => setSitePasswordInput(e.target.value)}
+                placeholder={
+                  gateHasSavedPw && !gateEnabled
+                    ? '空欄のまま有効化すると前回のパスワードを再利用します'
+                    : '友達に共有する合言葉・パスワードを入力'
+                }
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pl-3.5 pr-11 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setShowSitePassword((v) => !v)}
+                aria-label={showSitePassword ? 'パスワードを隠す' : 'パスワードを表示する'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-slate-400 hover:text-white"
+              >
+                {showSitePassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={
+                savingGate ||
+                (gateEnabled && !sitePasswordInput.trim()) ||
+                (!gateEnabled && !gateHasSavedPw && !sitePasswordInput.trim())
+              }
+              className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-5 py-2.5 text-xs font-black text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
+            >
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {savingGate
+                  ? '更新中...'
+                  : gateEnabled
+                    ? 'パスワードを変更する'
+                    : 'パスワード制限を有効にする'}
+              </span>
+            </button>
+
+            {gateEnabled && (
+              <button
+                type="button"
+                disabled={savingGate}
+                onClick={handleDisableSiteGate}
+                className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-bold text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+              >
+                制限を一時解除する（一般公開）
+              </button>
+            )}
+          </div>
+        </form>
       )}
 
       {/* 表示名 & 公開/非公開設定 */}

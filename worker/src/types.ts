@@ -7,6 +7,8 @@ export interface Env {
   FRONTEND_URL?: string;
   ALLOWED_ORIGINS?: string;
   FALLBACK_JACKET_BASE_URL?: string;
+  ADMIN_USERS?: string;
+  SITE_ACCESS_PASSWORD?: string;
 }
 
 export interface Variables {

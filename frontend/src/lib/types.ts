@@ -7,6 +7,7 @@ export interface AuthUser {
   isPublic: boolean;
   chuniPlayerName: string | null;
   hasBoundPlayer: boolean;
+  isAdmin?: boolean;
   chuniRating?: number | null;
   rankedInTotal?: number;
   lastImportedAt?: string | null;

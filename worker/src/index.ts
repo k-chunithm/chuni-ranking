@@ -8,6 +8,7 @@ import { importRoutes } from './routes/imports';
 import { userRoutes } from './routes/users';
 import { jacketRoutes, songRoutes } from './routes/songs';
 import { bookmarkletRoutes } from './routes/bookmarklet';
+import { siteGateMiddleware, siteGateRoutes } from './routes/siteGate';
 
 export const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -50,7 +51,7 @@ app.use('*', async (c, next) => {
       return allowedList[0] || '';
     },
     allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Site-Access-Token'],
   })(c, next);
 });
 
@@ -60,10 +61,12 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 app.use('/api/*', authOptionalMiddleware);
+app.use('/api/*', siteGateMiddleware);
 
 app.get('/api/health', (c) => c.json({ ok: true, service: 'chuni-ranking-worker' }));
 
 app.route('/bm', bookmarkletRoutes);
+app.route('/api/v1/site-gate', siteGateRoutes);
 app.route('/api/v1/auth', authRoutes);
 app.route('/api/v1/imports', importRoutes);
 app.route('/api/v1/users', userRoutes);

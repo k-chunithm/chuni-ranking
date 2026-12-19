@@ -16,6 +16,8 @@ const API_BASE = (
   (import.meta.env.PROD ? DEFAULT_PROD_API_BASE : '')
 ).replace(/\/$/, '');
 const TOKEN_STORAGE_KEY = 'crt_auth_token';
+const SITE_ACCESS_STORAGE_KEY = 'chuni_site_access_token';
+export const SITE_GATE_LOCKED_EVENT = 'chuni-site-gate-locked';
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_STORAGE_KEY);
@@ -26,6 +28,18 @@ export function setStoredToken(token: string | null): void {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
   } else {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+export function getStoredSiteAccessToken(): string | null {
+  return localStorage.getItem(SITE_ACCESS_STORAGE_KEY);
+}
+
+export function setStoredSiteAccessToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(SITE_ACCESS_STORAGE_KEY, token);
+  } else {
+    localStorage.removeItem(SITE_ACCESS_STORAGE_KEY);
   }
 }
 
@@ -54,12 +68,16 @@ export class ApiError extends Error {
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getStoredToken();
+  const siteAccessToken = getStoredSiteAccessToken();
   const headers = new Headers(init?.headers || {});
   if (!headers.has('Content-Type') && init?.body) {
     headers.set('Content-Type', 'application/json');
   }
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (siteAccessToken) {
+    headers.set('X-Site-Access-Token', siteAccessToken);
   }
 
   const res = await fetch(`${API_BASE}${path}`, {
@@ -69,6 +87,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && data.code === 'SITE_ACCESS_REQUIRED') {
+      setStoredSiteAccessToken(null);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(SITE_GATE_LOCKED_EVENT));
+      }
+    }
     throw new ApiError(data.error || `通信エラー (HTTP ${res.status})`, res.status, data.code);
   }
   return data as T;
@@ -187,5 +211,45 @@ export const api = {
       '/api/v1/songs/sync',
       { method: 'POST' }
     );
+  },
+
+  getSiteGateStatus() {
+    return apiFetch<{
+      required: boolean;
+      unlocked: boolean;
+      siteAccessToken?: string;
+    }>('/api/v1/site-gate/status');
+  },
+
+  unlockSiteGate(password: string) {
+    return apiFetch<{
+      unlocked: boolean;
+      siteAccessToken: string | null;
+    }>('/api/v1/site-gate/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+  },
+
+  getSiteGateAdminConfig() {
+    return apiFetch<{
+      enabled: boolean;
+      source: 'db' | 'env' | 'none';
+      hasSavedPassword: boolean;
+      updatedAt: string | null;
+    }>('/api/v1/site-gate/admin');
+  },
+
+  updateSiteGateAdminConfig(input: { enabled: boolean; password?: string }) {
+    return apiFetch<{
+      success: boolean;
+      enabled: boolean;
+      hasSavedPassword: boolean;
+      updatedAt: string;
+      siteAccessToken: string | null;
+    }>('/api/v1/site-gate/admin', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
 };

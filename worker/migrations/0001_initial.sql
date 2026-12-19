@@ -166,3 +166,10 @@ CREATE TABLE IF NOT EXISTS user_latest_records (
 
 CREATE INDEX IF NOT EXISTS idx_latest_user_rank
   ON user_latest_records(username, current_rank ASC, high_score DESC);
+
+-- 8. サイト全体設定テーブル（友達限定アクセスパスワード等）
+CREATE TABLE IF NOT EXISTS site_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
