@@ -113,13 +113,17 @@ userRoutes.get('/:username', async (c) => {
       avg_rank: number | null;
     }>();
 
-  // 全体推移グラフ用のセッション履歴 (最大直近50回)
+  // 全体およびレベル別推移グラフ用のセッション履歴 (直近50回を時系列昇順で取得)
   const trendRes = await c.env.DB.prepare(
     `SELECT id, executed_at, ranked_in_count, ranked_in_diff, rank_up_count, rank_down_count, avg_rank, target_scope
-     FROM import_sessions
-     WHERE username = ?
-     ORDER BY executed_at ASC
-     LIMIT 50`
+     FROM (
+       SELECT id, executed_at, ranked_in_count, ranked_in_diff, rank_up_count, rank_down_count, avg_rank, target_scope
+       FROM import_sessions
+       WHERE username = ?
+       ORDER BY executed_at DESC
+       LIMIT 50
+     )
+     ORDER BY executed_at ASC`
   )
     .bind(user.username)
     .all<{
@@ -132,6 +136,52 @@ userRoutes.get('/:username', async (c) => {
       avg_rank: number | null;
       target_scope: string;
     }>();
+
+  const sessionList = trendRes.results || [];
+  const levelStatsBySession = new Map<
+    string,
+    Record<string, { rankedInCount: number; avgRank: number | null }>
+  >();
+
+  if (sessionList.length > 0) {
+    const placeholders = sessionList.map(() => '?').join(', ');
+    const sessionIds = sessionList.map((s) => s.id);
+    const lvTrendRes = await c.env.DB.prepare(
+      `SELECT
+         rr.session_id,
+         c.level_label,
+         COUNT(rr.id) AS recorded_charts,
+         COUNT(CASE WHEN rr.rank IS NOT NULL THEN 1 END) AS ranked_in_count,
+         AVG(CASE WHEN rr.rank IS NOT NULL THEN rr.rank END) AS avg_rank
+       FROM ranking_records rr
+       JOIN charts c ON c.id = rr.chart_id
+       WHERE rr.username = ?
+         AND c.is_target = 1
+         AND rr.session_id IN (${placeholders})
+       GROUP BY rr.session_id, c.level_label`
+    )
+      .bind(user.username, ...sessionIds)
+      .all<{
+        session_id: string;
+        level_label: string;
+        recorded_charts: number;
+        ranked_in_count: number;
+        avg_rank: number | null;
+      }>();
+
+    for (const row of lvTrendRes.results || []) {
+      if (row.recorded_charts <= 0) continue;
+      const mapForSession = levelStatsBySession.get(row.session_id) || {};
+      mapForSession[row.level_label] = {
+        rankedInCount: row.ranked_in_count,
+        avgRank:
+          row.avg_rank !== null && row.avg_rank !== undefined
+            ? Math.round(row.avg_rank * 100) / 100
+            : null,
+      };
+      levelStatsBySession.set(row.session_id, mapForSession);
+    }
+  }
 
   const levels = (breakdownRes.results || []).map((b) => ({
     levelLabel: b.level_label,
@@ -192,16 +242,38 @@ userRoutes.get('/:username', async (c) => {
       avgRank: user.avg_rank,
       levels,
     },
-    trend: (trendRes.results || []).map((t) => ({
-      sessionId: t.id,
-      executedAt: t.executed_at,
-      rankedInCount: t.ranked_in_count,
-      rankedInDiff: t.ranked_in_diff,
-      rankUpCount: t.rank_up_count,
-      rankDownCount: t.rank_down_count,
-      avgRank: t.avg_rank,
-      targetScope: t.target_scope,
-    })),
+    trend: sessionList.map((t) => {
+      const scopes = t.target_scope
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const recordedByLv = levelStatsBySession.get(t.id) || {};
+      const byLevel: Record<
+        string,
+        { rankedInCount: number; avgRank: number | null } | null
+      > = {};
+      for (const lv of ['16', '15+', '15']) {
+        if (recordedByLv[lv]) {
+          byLevel[lv] = recordedByLv[lv];
+        } else if (scopes.includes(lv)) {
+          byLevel[lv] = { rankedInCount: 0, avgRank: null };
+        } else {
+          byLevel[lv] = null;
+        }
+      }
+
+      return {
+        sessionId: t.id,
+        executedAt: t.executed_at,
+        rankedInCount: t.ranked_in_count,
+        rankedInDiff: t.ranked_in_diff,
+        rankUpCount: t.rank_up_count,
+        rankDownCount: t.rank_down_count,
+        avgRank: t.avg_rank,
+        targetScope: t.target_scope,
+        byLevel,
+      };
+    }),
   });
 });
 

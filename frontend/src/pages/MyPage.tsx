@@ -202,7 +202,7 @@ export function MyPage() {
           )}
 
           <SummaryCards summary={dashboard.summary} />
-          <OverallTrendChart trend={dashboard.trend} />
+          <OverallTrendChart trend={dashboard.trend} summary={dashboard.summary} />
           <RankingTable records={records} onSelectChart={setSelectedChart} />
         </>
       ) : null}

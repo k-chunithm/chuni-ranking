@@ -78,6 +78,9 @@ export interface UserDashboardResponse {
     rankDownCount: number;
     avgRank: number | null;
     targetScope: string;
+    byLevel?: Partial<
+      Record<LevelLabel, { rankedInCount: number; avgRank: number | null } | null>
+    >;
   }>;
 }
 

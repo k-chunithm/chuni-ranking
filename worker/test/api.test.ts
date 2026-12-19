@@ -299,7 +299,23 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     expect(commit2Data.summary.droppedOutCount).toBe(1);
     expect(commit2Data.summary.pbUpdatedCount).toBe(2);
 
-    // 4. 最新レコード一覧と推移グラフデータ検証
+    // 4. 最新レコード一覧と全体・レベル別推移グラフデータ検証
+    const dashRes = await req('/api/v1/users/kei_chuni');
+    expect(dashRes.status).toBe(200);
+    const dashData = (await dashRes.json()) as {
+      trend: Array<{
+        rankedInCount: number;
+        byLevel: Record<string, { rankedInCount: number; avgRank: number | null } | null>;
+      }>;
+    };
+    expect(dashData.trend).toHaveLength(2);
+    expect(dashData.trend[0].byLevel['16']).toEqual({ rankedInCount: 1, avgRank: 80 });
+    expect(dashData.trend[0].byLevel['15+']).toEqual({ rankedInCount: 1, avgRank: 25 });
+    expect(dashData.trend[0].byLevel['15']).toEqual({ rankedInCount: 0, avgRank: null });
+    expect(dashData.trend[1].byLevel['16']).toEqual({ rankedInCount: 0, avgRank: null });
+    expect(dashData.trend[1].byLevel['15+']).toEqual({ rankedInCount: 1, avgRank: 18 });
+    expect(dashData.trend[1].byLevel['15']).toEqual({ rankedInCount: 1, avgRank: 60 });
+
     const recRes = await req('/api/v1/users/kei_chuni/records');
     expect(recRes.status).toBe(200);
     const { records } = (await recRes.json()) as {

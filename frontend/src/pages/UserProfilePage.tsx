@@ -156,7 +156,7 @@ export function UserProfilePage() {
       </div>
 
       <SummaryCards summary={dashboard.summary} />
-      <OverallTrendChart trend={dashboard.trend} />
+      <OverallTrendChart trend={dashboard.trend} summary={dashboard.summary} />
       <RankingTable records={records} onSelectChart={setSelectedChart} />
 
       <ChartHistoryDialog
