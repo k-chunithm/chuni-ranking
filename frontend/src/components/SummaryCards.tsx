@@ -1,5 +1,15 @@
 import type { UserDashboardResponse } from '../lib/types';
 
+const RAINBOW_BAR_STYLE = {
+  background:
+    'linear-gradient(90deg, #f472b6 0%, #fb923c 20%, #facc15 42%, #4ade80 64%, #38bdf8 84%, #c084fc 100%)',
+};
+
+const PLATINUM_BAR_STYLE = {
+  background:
+    'linear-gradient(90deg, #cbd5e1 0%, #ffffff 45%, #fef3c7 75%, #94a3b8 100%)',
+};
+
 export function SummaryCards({ summary }: { summary: UserDashboardResponse['summary'] }) {
   const rankRate =
     summary.totalCharts > 0
@@ -62,19 +72,29 @@ export function SummaryCards({ summary }: { summary: UserDashboardResponse['summ
         </div>
       </div>
 
-      {/* レベル別内訳 */}
+      {/* レベル別内訳（ゲージバー: 1位=虹色 / TOP10=プラチナ色 / 11〜100位=各Lvデフォルト色） */}
       {summary.levels.length > 0 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {summary.levels.map((lv) => {
-            const pct =
-              lv.totalCharts > 0 ? Math.round((lv.rankedInCount / lv.totalCharts) * 100) : 0;
+            const total = lv.totalCharts;
+            const top1Count = Math.min(lv.top1Count, total);
+            const top2To10Count = Math.max(0, Math.min(lv.top10Count, total) - top1Count);
+            const top11To100Count = Math.max(
+              0,
+              Math.min(lv.rankedInCount, total) - top1Count - top2To10Count
+            );
+
+            const top1Pct = total > 0 ? (top1Count / total) * 100 : 0;
+            const platinumPct = total > 0 ? (top2To10Count / total) * 100 : 0;
+            const defaultPct = total > 0 ? (top11To100Count / total) * 100 : 0;
+
             const accent =
               lv.levelLabel === '16'
                 ? 'border-fuchsia-500/35 from-fuchsia-500/15'
                 : lv.levelLabel === '15+'
                   ? 'border-violet-500/35 from-violet-500/15'
                   : 'border-indigo-500/35 from-indigo-500/15';
-            const barColor =
+            const defaultBarColor =
               lv.levelLabel === '16'
                 ? 'bg-fuchsia-400'
                 : lv.levelLabel === '15+'
@@ -101,11 +121,28 @@ export function SummaryCards({ summary }: { summary: UserDashboardResponse['summ
                     1位:{lv.top1Count} / TOP10:{lv.top10Count}
                   </span>
                 </div>
-                <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                  <div
-                    className={`h-full rounded-full transition-all ${barColor}`}
-                    style={{ width: `${pct}%` }}
-                  />
+                <div
+                  title={`1位: ${top1Count}譜面 / 2〜10位: ${top2To10Count}譜面 / 11〜100位: ${top11To100Count}譜面`}
+                  className="mt-2.5 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-800"
+                >
+                  {top1Count > 0 && (
+                    <div
+                      className="h-full min-w-[3px] transition-all"
+                      style={{ width: `${top1Pct}%`, ...RAINBOW_BAR_STYLE }}
+                    />
+                  )}
+                  {top2To10Count > 0 && (
+                    <div
+                      className="h-full min-w-[3px] transition-all"
+                      style={{ width: `${platinumPct}%`, ...PLATINUM_BAR_STYLE }}
+                    />
+                  )}
+                  {top11To100Count > 0 && (
+                    <div
+                      className={`h-full min-w-[3px] transition-all ${defaultBarColor}`}
+                      style={{ width: `${defaultPct}%` }}
+                    />
+                  )}
                 </div>
               </div>
             );

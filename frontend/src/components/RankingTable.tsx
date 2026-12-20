@@ -14,12 +14,10 @@ type SortColumn =
 
 type RankFilter =
   | 'ALL'
-  | 'RANKED_IN'
-  | 'TOP1'
-  | 'TOP10'
-  | 'TOP50'
-  | 'OUT_ONLY'
-  | 'UNPLAYED_ONLY';
+  | 'OUT_TOP10'
+  | 'OUT_TOP30'
+  | 'OUT_TOP50'
+  | 'OUT_TOP100';
 
 const jaCollator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
 
@@ -158,13 +156,21 @@ export function RankingTable({
     );
   };
 
-  // 全レベル合計での圏外譜面数（選択中のレベルに圏外が0件のときの案内用）
-  const totalOutAcrossAllLevels = useMemo(
-    () => records.filter((r) => isOutOfRankPlayed(r)).length,
-    [records]
+  // 全レベル合計での各フィルタ件数（選択中のレベルで0件だった場合の案内用）
+  const matchesRankFilter = (r: ChartRankingRecord, filter: RankFilter): boolean => {
+    if (filter === 'OUT_TOP10') return r.currentRank === null || r.currentRank > 10;
+    if (filter === 'OUT_TOP30') return r.currentRank === null || r.currentRank > 30;
+    if (filter === 'OUT_TOP50') return r.currentRank === null || r.currentRank > 50;
+    if (filter === 'OUT_TOP100') return r.currentRank === null;
+    return true;
+  };
+
+  const totalForCurrentRankFilterAllLevels = useMemo(
+    () => records.filter((r) => matchesRankFilter(r, rankFilter)).length,
+    [records, rankFilter]
   );
 
-  // 現在の検索語・レベル・難易度フィルタに合致するベースリストと各順位帯のリアルタイム件数
+  // 現在の検索語・レベル・難易度フィルタに合致するベースリストと各圏外レンジのリアルタイム件数
   const baseMatched = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return records.filter((r) => {
@@ -180,47 +186,29 @@ export function RankingTable({
   }, [records, searchQuery, levelFilter, diffFilter]);
 
   const scopeCounts = useMemo(() => {
-    let rankedIn = 0;
-    let top1 = 0;
-    let top10 = 0;
-    let top50 = 0;
-    let outOfRank = 0;
-    let unplayed = 0;
+    let outTop10 = 0;
+    let outTop30 = 0;
+    let outTop50 = 0;
+    let outTop100 = 0;
 
     for (const r of baseMatched) {
-      if (r.currentRank !== null) {
-        rankedIn++;
-        if (r.currentRank === 1) top1++;
-        if (r.currentRank <= 10) top10++;
-        if (r.currentRank <= 50) top50++;
-      } else if (isOutOfRankPlayed(r)) {
-        outOfRank++;
-      } else {
-        unplayed++;
-      }
+      if (r.currentRank === null || r.currentRank > 10) outTop10++;
+      if (r.currentRank === null || r.currentRank > 30) outTop30++;
+      if (r.currentRank === null || r.currentRank > 50) outTop50++;
+      if (r.currentRank === null) outTop100++;
     }
 
     return {
       all: baseMatched.length,
-      rankedIn,
-      top1,
-      top10,
-      top50,
-      outOfRank,
-      unplayed,
+      outTop10,
+      outTop30,
+      outTop50,
+      outTop100,
     };
   }, [baseMatched]);
 
   const filteredAndSorted = useMemo(() => {
-    const filtered = baseMatched.filter((r) => {
-      if (rankFilter === 'RANKED_IN') return r.currentRank !== null;
-      if (rankFilter === 'TOP1') return r.currentRank === 1;
-      if (rankFilter === 'TOP10') return r.currentRank !== null && r.currentRank <= 10;
-      if (rankFilter === 'TOP50') return r.currentRank !== null && r.currentRank <= 50;
-      if (rankFilter === 'OUT_ONLY') return isOutOfRankPlayed(r);
-      if (rankFilter === 'UNPLAYED_ONLY') return isUnplayedChart(r);
-      return true;
-    });
+    const filtered = baseMatched.filter((r) => matchesRankFilter(r, rankFilter));
 
     const factor = sortDir === 'ascending' ? 1 : -1;
 
@@ -308,7 +296,6 @@ export function RankingTable({
     label: string;
     count: number;
     activeClass: string;
-    hidden?: boolean;
   }> = [
     {
       value: 'ALL',
@@ -317,41 +304,28 @@ export function RankingTable({
       activeClass: 'bg-sky-500 text-slate-950',
     },
     {
-      value: 'RANKED_IN',
-      label: 'TOP100',
-      count: scopeCounts.rankedIn,
-      activeClass: 'bg-sky-500 text-slate-950',
-    },
-    {
-      value: 'TOP1',
-      label: '1位',
-      count: scopeCounts.top1,
+      value: 'OUT_TOP10',
+      label: 'TOP10圏外',
+      count: scopeCounts.outTop10,
       activeClass: 'bg-amber-400 text-slate-950',
     },
     {
-      value: 'TOP10',
-      label: 'TOP10',
-      count: scopeCounts.top10,
-      activeClass: 'bg-amber-500/80 text-slate-950',
-    },
-    {
-      value: 'TOP50',
-      label: 'TOP50',
-      count: scopeCounts.top50,
+      value: 'OUT_TOP30',
+      label: 'TOP30圏外',
+      count: scopeCounts.outTop30,
       activeClass: 'bg-indigo-500 text-white',
     },
     {
-      value: 'OUT_ONLY',
-      label: '100位圏外',
-      count: scopeCounts.outOfRank,
-      activeClass: 'bg-rose-500 text-white',
+      value: 'OUT_TOP50',
+      label: 'TOP50圏外',
+      count: scopeCounts.outTop50,
+      activeClass: 'bg-violet-500 text-white',
     },
     {
-      value: 'UNPLAYED_ONLY',
-      label: '未プレイ',
-      count: scopeCounts.unplayed,
-      activeClass: 'bg-slate-600 text-white',
-      hidden: scopeCounts.unplayed === 0 && rankFilter !== 'UNPLAYED_ONLY',
+      value: 'OUT_TOP100',
+      label: '100位圏外',
+      count: scopeCounts.outTop100,
+      activeClass: 'bg-rose-500 text-white',
     },
   ];
 
@@ -418,35 +392,33 @@ export function RankingTable({
 
         {/* 順位帯・圏外ワンクリック切替フィルタ */}
         <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-3">
-          {rankFilterTabs
-            .filter((t) => !t.hidden)
-            .map((tab) => {
-              const isActive = rankFilter === tab.value;
-              const isOutTab = tab.value === 'OUT_ONLY';
-              return (
-                <button
-                  key={tab.value}
-                  type="button"
-                  onClick={() => setRankFilter(tab.value)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                    isActive
-                      ? tab.activeClass
-                      : isOutTab
-                        ? 'border border-rose-500/30 bg-rose-950/30 text-rose-200 hover:bg-rose-900/40'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+          {rankFilterTabs.map((tab) => {
+            const isActive = rankFilter === tab.value;
+            const isOut100Tab = tab.value === 'OUT_TOP100';
+            return (
+              <button
+                key={tab.value}
+                type="button"
+                onClick={() => setRankFilter(tab.value)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  isActive
+                    ? tab.activeClass
+                    : isOut100Tab
+                      ? 'border border-rose-500/30 bg-rose-950/30 text-rose-200 hover:bg-rose-900/40'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded px-1.5 py-0.2 font-mono text-[11px] ${
+                    isActive ? 'bg-black/20' : 'bg-slate-950/60 text-slate-400'
                   }`}
                 >
-                  <span>{tab.label}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.2 font-mono text-[11px] ${
-                      isActive ? 'bg-black/20' : 'bg-slate-950/60 text-slate-400'
-                    }`}
-                  >
-                    {tab.count}
-                  </span>
-                </button>
-              );
-            })}
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
@@ -600,24 +572,25 @@ export function RankingTable({
             {filteredAndSorted.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
-                  {rankFilter === 'OUT_ONLY' &&
-                  levelFilter !== 'ALL' &&
-                  scopeCounts.outOfRank === 0 ? (
+                  {rankFilter !== 'ALL' && levelFilter !== 'ALL' ? (
                     <div className="space-y-3">
                       <p>
-                        選択中の <b className="text-white">Lv.{levelFilter}</b> には圏外の譜面はありません（全{' '}
-                        {scopeCounts.rankedIn} 譜面が TOP100 にランクイン中です）。
+                        選択中の <b className="text-white">Lv.{levelFilter}</b> には{' '}
+                        <b className="text-white">
+                          {rankFilterTabs.find((t) => t.value === rankFilter)?.label}
+                        </b>{' '}
+                        に該当する譜面はありません。
                       </p>
-                      {totalOutAcrossAllLevels > 0 && (
+                      {totalForCurrentRankFilterAllLevels > 0 && (
                         <button
                           type="button"
                           onClick={() => {
                             setLevelFilter('ALL');
                             setDiffFilter('ALL');
                           }}
-                          className="rounded-xl bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/30"
+                          className="rounded-xl bg-sky-500/20 px-4 py-2 text-xs font-bold text-sky-200 transition hover:bg-sky-500/30"
                         >
-                          全Lvの100位圏外譜面（{totalOutAcrossAllLevels}譜面）を表示する
+                          全Lvの該当譜面（{totalForCurrentRankFilterAllLevels}譜面）を表示する
                         </button>
                       )}
                     </div>
