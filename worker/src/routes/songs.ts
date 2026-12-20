@@ -4,96 +4,160 @@ import { Env, Variables } from '../types';
 export const songRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 export const jacketRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
-const SEGA_MUSIC_JSON_URL = 'https://chunithm.sega.jp/storage/json/music.json';
-const REIWA_CONST_JSON_URL = 'https://reiwa.f5.si/chunirec_all.json';
+const CHUNISUPPORT_LIVE_SONGS_URL = 'https://api.chunisupport.net/v1/songs';
+const CHUNISUPPORT_STATIC_SONGS_URL = 'https://static.chunisupport.net/v1/songs.json';
+const SYNC_META_KEY = 'chunisupport_sync_meta';
 
-const TARGET_LEVEL_MAP: Record<string, number> = {
-  '15': 22,
-  '15+': 23,
-  '16': 24,
-};
+const AUTO_SYNC_RETRY_WHEN_MISSING_MS = 30 * 60 * 1000; // 未確定定数がある場合は30分おきに再確認
+const AUTO_SYNC_REFRESH_MS = 12 * 60 * 60 * 1000; // 全譜面設定済でも12時間おきに最新定数を同期
 
-interface SegaMusicItem {
-  id: string;
-  catname: string;
-  title: string;
-  artist: string;
-  image: string;
-  lev_exp?: string;
-  lev_mas?: string;
-  lev_ult?: string;
+interface ChuniSupportChartInfo {
+  const: number;
+  is_const_unknown?: boolean;
+  notes?: number | null;
+  notes_designer?: string | null;
 }
 
-interface ReiwaSongItem {
-  meta?: { title?: string; artist?: string; img?: string };
-  data?: {
-    EXP?: { const?: number; is_const_unknown?: boolean };
-    MAS?: { const?: number; is_const_unknown?: boolean };
-    ULT?: { const?: number; is_const_unknown?: boolean };
+interface ChuniSupportSongItem {
+  id: string;
+  title: string;
+  artist?: string;
+  genre?: string | null;
+  jacket?: string | null;
+  official_idx?: string;
+  charts?: {
+    EXPERT?: ChuniSupportChartInfo | null;
+    MASTER?: ChuniSupportChartInfo | null;
+    ULTIMA?: ChuniSupportChartInfo | null;
   };
 }
 
-export async function syncOfficialSongsToD1(db: D1Database): Promise<{
-  syncedSongs: number;
-  syncedCharts: number;
-}> {
-  const res = await fetch(SEGA_MUSIC_JSON_URL);
-  if (!res.ok) {
-    throw new Error(`公式楽曲データの取得に失敗しました (${res.status})`);
-  }
-  const musicList = (await res.json()) as SegaMusicItem[];
+interface ChuniSupportSongsResponse {
+  songs?: ChuniSupportSongItem[];
+}
 
-  // 任意: reiwa.f5.si から譜面定数マップを取得 (失敗しても同期自体は継続)
-  const constByImageAndDiff = new Map<string, number>();
-  try {
-    const constRes = await fetch(REIWA_CONST_JSON_URL);
-    if (constRes.ok) {
-      const reiwaList = (await constRes.json()) as ReiwaSongItem[];
-      for (const item of reiwaList) {
-        const img = item.meta?.img;
-        if (!img || !item.data) continue;
-        if (item.data.EXP?.const && !item.data.EXP.is_const_unknown) {
-          constByImageAndDiff.set(`${img}:EXPERT`, item.data.EXP.const);
-        }
-        if (item.data.MAS?.const && !item.data.MAS.is_const_unknown) {
-          constByImageAndDiff.set(`${img}:MASTER`, item.data.MAS.const);
-        }
-        if (item.data.ULT?.const && !item.data.ULT.is_const_unknown) {
-          constByImageAndDiff.set(`${img}:ULTIMA`, item.data.ULT.const);
+function constToLevelMeta(constVal: number): {
+  levelCode: number;
+  levelLabel: '15' | '15+' | '16';
+} | null {
+  if (!Number.isFinite(constVal) || constVal < 15.0) return null;
+  if (constVal >= 16.0) return { levelCode: 24, levelLabel: '16' };
+  if (constVal >= 15.5) return { levelCode: 23, levelLabel: '15+' };
+  return { levelCode: 22, levelLabel: '15' };
+}
+
+async function fetchChuniSupportSongs(
+  apiToken?: string
+): Promise<{ songs: ChuniSupportSongItem[]; source: 'live' | 'static' }> {
+  const trimmedToken = (apiToken || '').trim();
+
+  // APIトークンが設定されている場合はリアルタイムAPI (api.chunisupport.net/v1/songs) を優先使用
+  if (trimmedToken.length > 0) {
+    try {
+      const liveRes = await fetch(CHUNISUPPORT_LIVE_SONGS_URL, {
+        headers: {
+          Authorization: `Bearer ${trimmedToken}`,
+          Accept: 'application/json',
+        },
+      });
+      if (liveRes.ok) {
+        const body = (await liveRes.json()) as ChuniSupportSongsResponse;
+        if (Array.isArray(body?.songs)) {
+          return { songs: body.songs, source: 'live' };
         }
       }
+    } catch {
+      // メンテナンス中(503)や一時通信失敗時は公式静的JSONへフォールバック
     }
-  } catch {
-    // 定数取得失敗時は const_value = NULL のまま継続
   }
+
+  // 認証不要・レート制限なしの公式キャッシュ済み静的JSON (static.chunisupport.net/v1/songs.json)
+  const staticRes = await fetch(CHUNISUPPORT_STATIC_SONGS_URL, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!staticRes.ok) {
+    throw new Error(`ChuniSupport API からの楽曲データ取得に失敗しました (HTTP ${staticRes.status})`);
+  }
+  const staticBody = (await staticRes.json()) as ChuniSupportSongsResponse;
+  if (!Array.isArray(staticBody?.songs)) {
+    throw new Error('ChuniSupport API レスポンスの形式が不正です');
+  }
+  return { songs: staticBody.songs, source: 'static' };
+}
+
+/**
+ * ChuniSupport API (https://api.chunisupport.net/v1/songs または static.chunisupport.net/v1/songs.json)
+ * から Lv.15 / 15+ / 16 の楽曲マスタおよび譜面定数 (const_value) を D1 へ同期する
+ */
+export async function syncOfficialSongsToD1(
+  db: D1Database,
+  apiToken?: string
+): Promise<{
+  syncedSongs: number;
+  syncedCharts: number;
+  source: 'live' | 'static';
+}> {
+  const { songs: csSongs, source } = await fetchChuniSupportSongs(apiToken);
 
   const nowIso = new Date().toISOString();
   const songStmts: D1PreparedStatement[] = [];
   const chartStmts: D1PreparedStatement[] = [];
+  const jacketConstFallbacks: Array<{
+    jacket: string;
+    diff: 'EXPERT' | 'MASTER' | 'ULTIMA';
+    constVal: number;
+  }> = [];
 
-  for (const m of musicList) {
-    const idx = Number(m.id);
-    if (!Number.isInteger(idx) || idx <= 0) continue;
+  const diffsToCheck: Array<{
+    key: 'EXPERT' | 'MASTER' | 'ULTIMA';
+    diffNum: number;
+  }> = [
+    { key: 'EXPERT', diffNum: 2 },
+    { key: 'MASTER', diffNum: 3 },
+    { key: 'ULTIMA', diffNum: 4 },
+  ];
 
-    const candidateDiffs: Array<{
+  for (const song of csSongs) {
+    if (!song.charts) continue;
+
+    const targetDiffs: Array<{
       diff: 'EXPERT' | 'MASTER' | 'ULTIMA';
       diffNum: number;
-      lev: string;
+      levelCode: number;
+      levelLabel: '15' | '15+' | '16';
+      constVal: number | null;
     }> = [];
 
-    if (m.lev_exp && TARGET_LEVEL_MAP[m.lev_exp]) {
-      candidateDiffs.push({ diff: 'EXPERT', diffNum: 2, lev: m.lev_exp });
-    }
-    if (m.lev_mas && TARGET_LEVEL_MAP[m.lev_mas]) {
-      candidateDiffs.push({ diff: 'MASTER', diffNum: 3, lev: m.lev_mas });
-    }
-    if (m.lev_ult && TARGET_LEVEL_MAP[m.lev_ult]) {
-      candidateDiffs.push({ diff: 'ULTIMA', diffNum: 4, lev: m.lev_ult });
+    for (const d of diffsToCheck) {
+      const chartInfo = song.charts[d.key];
+      if (!chartInfo || typeof chartInfo.const !== 'number') continue;
+      const lvMeta = constToLevelMeta(chartInfo.const);
+      if (!lvMeta) continue;
+
+      const confirmedConst = chartInfo.is_const_unknown ? null : chartInfo.const;
+      targetDiffs.push({
+        diff: d.key,
+        diffNum: d.diffNum,
+        levelCode: lvMeta.levelCode,
+        levelLabel: lvMeta.levelLabel,
+        constVal: confirmedConst,
+      });
+
+      if (confirmedConst !== null && song.jacket) {
+        jacketConstFallbacks.push({
+          jacket: song.jacket.trim(),
+          diff: d.key,
+          constVal: confirmedConst,
+        });
+      }
     }
 
-    if (candidateDiffs.length === 0) continue;
+    if (targetDiffs.length === 0) continue;
 
-    const imageId = m.image ? m.image.split('.')[0] : null;
+    const idx = Number(song.official_idx || 0);
+    if (!Number.isInteger(idx) || idx <= 0) continue;
+
+    const imageId = song.jacket?.trim() || null;
 
     songStmts.push(
       db
@@ -102,22 +166,16 @@ export async function syncOfficialSongsToD1(db: D1Database): Promise<{
            VALUES (?, ?, ?, ?, ?, 0, ?)
            ON CONFLICT(idx) DO UPDATE SET
              title = excluded.title,
-             artist = excluded.artist,
-             genre = excluded.genre,
+             artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE songs.artist END,
+             genre = CASE WHEN excluded.genre != '' THEN excluded.genre ELSE songs.genre END,
              image_id = COALESCE(excluded.image_id, songs.image_id),
              is_deleted = 0,
              updated_at = excluded.updated_at`
         )
-        .bind(idx, m.title, m.artist || '', m.catname || '', imageId, nowIso)
+        .bind(idx, song.title, song.artist || '', song.genre || '', imageId, nowIso)
     );
 
-    for (const cd of candidateDiffs) {
-      const levelCode = TARGET_LEVEL_MAP[cd.lev];
-      const constVal =
-        imageId && constByImageAndDiff.has(`${imageId}:${cd.diff}`)
-          ? constByImageAndDiff.get(`${imageId}:${cd.diff}`)!
-          : null;
-
+    for (const td of targetDiffs) {
       chartStmts.push(
         db
           .prepare(
@@ -130,7 +188,7 @@ export async function syncOfficialSongsToD1(db: D1Database): Promise<{
                const_value = COALESCE(excluded.const_value, charts.const_value),
                is_target = 1`
           )
-          .bind(idx, cd.diff, cd.diffNum, levelCode, cd.lev, constVal)
+          .bind(idx, td.diff, td.diffNum, td.levelCode, td.levelLabel, td.constVal)
       );
     }
   }
@@ -142,13 +200,93 @@ export async function syncOfficialSongsToD1(db: D1Database): Promise<{
     await db.batch(chartStmts.slice(i, i + 60));
   }
 
+  // 万一 official_idx 未設定の新曲がジャケットID一致で登録されていた場合の補完
+  const remainingNullRow = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM charts WHERE is_target = 1 AND const_value IS NULL')
+    .first<{ cnt: number }>();
+
+  if ((remainingNullRow?.cnt ?? 0) > 0 && jacketConstFallbacks.length > 0) {
+    const fallbackStmts = jacketConstFallbacks.map((fb) =>
+      db
+        .prepare(
+          `UPDATE charts
+           SET const_value = ?
+           WHERE const_value IS NULL
+             AND difficulty = ?
+             AND song_idx IN (SELECT idx FROM songs WHERE image_id = ?)`
+        )
+        .bind(fb.constVal, fb.diff, fb.jacket)
+    );
+    for (let i = 0; i < fallbackStmts.length; i += 60) {
+      await db.batch(fallbackStmts.slice(i, i + 60));
+    }
+  }
+
+  await db
+    .prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = excluded.updated_at`
+    )
+    .bind(
+      SYNC_META_KEY,
+      JSON.stringify({
+        syncedAt: nowIso,
+        source,
+        syncedSongs: songStmts.length,
+        syncedCharts: chartStmts.length,
+      }),
+      nowIso
+    )
+    .run();
+
   return {
     syncedSongs: songStmts.length,
     syncedCharts: chartStmts.length,
+    source,
   };
 }
 
+/**
+ * D1 内に定数未設定 (const_value IS NULL) の対象譜面がある場合、または前回同期から一定時間経過している場合に
+ * 自動的に ChuniSupport API から譜面定数を補完・更新する（失敗しても呼び出し元APIは止めない）
+ */
+export async function ensureChartConstantsSynced(env: Env): Promise<void> {
+  // Node上のユニットテスト実行時は外部通信を行わない
+  const isNodeTest = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  if (isNodeTest) return;
+
+  try {
+    const [missingRow, metaRow] = await Promise.all([
+      env.DB.prepare(
+        'SELECT COUNT(*) AS cnt FROM charts WHERE is_target = 1 AND const_value IS NULL'
+      ).first<{ cnt: number }>(),
+      env.DB.prepare('SELECT updated_at FROM site_settings WHERE key = ?')
+        .bind(SYNC_META_KEY)
+        .first<{ updated_at: string }>(),
+    ]);
+
+    const missingCount = missingRow?.cnt ?? 0;
+    const lastSyncedMs = metaRow?.updated_at ? new Date(metaRow.updated_at).getTime() : 0;
+    const elapsedMs = Date.now() - (Number.isFinite(lastSyncedMs) ? lastSyncedMs : 0);
+
+    const shouldSync =
+      lastSyncedMs === 0 ||
+      (missingCount > 0 && elapsedMs > AUTO_SYNC_RETRY_WHEN_MISSING_MS) ||
+      elapsedMs > AUTO_SYNC_REFRESH_MS;
+
+    if (!shouldSync) return;
+
+    await syncOfficialSongsToD1(env.DB, env.CHUNISUPPORT_API_TOKEN);
+  } catch {
+    // 外部API障害時もマイページ表示自体は正常に継続させる
+  }
+}
+
 songRoutes.get('/', async (c) => {
+  await ensureChartConstantsSynced(c.env);
   const rows = await c.env.DB.prepare(
     `SELECT c.id AS chart_id, c.song_idx, c.difficulty, c.level_label, c.level_code, c.const_value,
             s.title, s.artist, s.genre, s.image_id
@@ -163,7 +301,7 @@ songRoutes.get('/', async (c) => {
 
 songRoutes.post('/sync', async (c) => {
   try {
-    const result = await syncOfficialSongsToD1(c.env.DB);
+    const result = await syncOfficialSongsToD1(c.env.DB, c.env.CHUNISUPPORT_API_TOKEN);
     return c.json({ success: true, ...result });
   } catch (err) {
     const msg = err instanceof Error ? err.message : '同期エラー';

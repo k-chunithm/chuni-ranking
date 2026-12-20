@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { app } from '../src/index';
 import { Env } from '../src/types';
@@ -760,5 +760,141 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
       headers: { 'X-Site-Access-Token': tokenV2 },
     });
     expect(allowedUsersV2.status).toBe(200);
+  });
+
+  it('ChuniSupport API (v1/songs) 形式のレスポンスから各譜面の譜面定数 (const_value) が同期され、records API で返却される', async () => {
+    const regRes = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'const_tester',
+        password: 'password1234',
+        displayName: '定数テスト',
+        isPublic: true,
+      }),
+    });
+    const { token } = (await regRes.json()) as { token: string };
+
+    // ブックマークレット経由で定数未設定 (NULL) のまま譜面を取り込む
+    const stage = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15', '15+'],
+        player: { playerName: 'けー定数' },
+        records: [
+          {
+            idx: 2967,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'YOUNITHM',
+            highScore: 1009967,
+            rank: 25,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+          {
+            idx: 2718,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'I Wanna',
+            highScore: 1010000,
+            rank: 1,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken } = (await stage.json()) as { importToken: string };
+    await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ importToken }),
+    });
+
+    // ChuniSupport API (static.chunisupport.net/v1/songs.json) のモックレスポンス
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          songs: [
+            {
+              id: 'f873a75e63fb2ff4',
+              title: 'YOUNITHM',
+              artist: '大国奏音',
+              genre: 'ORIGINAL',
+              jacket: 'a83a089481cb3703',
+              official_idx: '2967',
+              charts: {
+                EXPERT: { const: 14.9, is_const_unknown: false },
+                MASTER: { const: 15.5, is_const_unknown: false },
+                ULTIMA: { const: 15.8, is_const_unknown: false },
+              },
+            },
+            {
+              id: '1111222233334444',
+              title: 'I Wanna',
+              artist: 'ユアミトス',
+              genre: 'ORIGINAL',
+              jacket: 'b1234567890abcde',
+              official_idx: '2718',
+              charts: {
+                MASTER: { const: 15.2, is_const_unknown: false },
+                ULTIMA: null,
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    try {
+      const syncRes = await req('/api/v1/songs/sync', { method: 'POST' });
+      expect(syncRes.status).toBe(200);
+      const syncBody = (await syncRes.json()) as {
+        syncedSongs: number;
+        syncedCharts: number;
+        source: string;
+      };
+      expect(syncBody).toMatchObject({
+        syncedSongs: 2,
+        syncedCharts: 3, // YOUNITHM MAS(15.5) + ULT(15.8) + I Wanna MAS(15.2)
+        source: 'static',
+      });
+
+      const recRes = await req('/api/v1/users/const_tester/records');
+      const { records } = (await recRes.json()) as {
+        records: Array<{
+          songIdx: number;
+          difficulty: string;
+          constValue: number | null;
+          artist: string;
+          imageId: string | null;
+        }>;
+      };
+
+      const younithmMas = records.find(
+        (r) => r.songIdx === 2967 && r.difficulty === 'MASTER'
+      )!;
+      expect(younithmMas.constValue).toBe(15.5);
+      expect(younithmMas.artist).toBe('大国奏音');
+      expect(younithmMas.imageId).toBe('a83a089481cb3703');
+
+      const iwannaMas = records.find(
+        (r) => r.songIdx === 2718 && r.difficulty === 'MASTER'
+      )!;
+      expect(iwannaMas.constValue).toBe(15.2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Env, StagingPayload, StagingPayloadSchema, Variables } from '../types';
 import { sha256Hex } from '../crypto';
 import { requireAuthUser } from '../middleware';
+import { ensureChartConstantsSynced } from './songs';
 
 export const importRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -385,6 +386,7 @@ importRoutes.post('/commit', async (c) => {
     ).bind(rec.idx, rec.difficulty, rec.diffNum, rec.levelCode, rec.levelLabel)
   );
   await runChunkedBatch(c.env.DB, chartUpserts);
+  await ensureChartConstantsSynced(c.env);
 
   // 2. charts の ID マップ取得
   const chartRows = await c.env.DB.prepare(

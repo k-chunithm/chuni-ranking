@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { Env, Variables } from '../types';
 import { checkCanViewUser, requireAuthUser } from '../middleware';
 import { recalculateUserCachedStats } from './imports';
+import { ensureChartConstantsSynced } from './songs';
 
 export const userRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -289,6 +290,9 @@ userRoutes.get('/:username/records', async (c) => {
   if (!access.ok) {
     return c.json({ error: access.error }, access.status);
   }
+
+  // 定数未設定の譜面がある場合（または定期更新タイミング）は ChuniSupport API から自動同期する
+  await ensureChartConstantsSynced(c.env);
 
   const rows = await c.env.DB.prepare(
     `SELECT

@@ -6,7 +6,7 @@ import { authOptionalMiddleware } from './middleware';
 import { authRoutes } from './routes/auth';
 import { importRoutes } from './routes/imports';
 import { userRoutes } from './routes/users';
-import { jacketRoutes, songRoutes } from './routes/songs';
+import { ensureChartConstantsSynced, jacketRoutes, songRoutes } from './routes/songs';
 import { bookmarkletRoutes } from './routes/bookmarklet';
 import { siteGateMiddleware, siteGateRoutes } from './routes/siteGate';
 
@@ -86,6 +86,7 @@ export default {
         )
           .bind(nowIso)
           .run();
+        await ensureChartConstantsSynced(env);
       })()
     );
   },

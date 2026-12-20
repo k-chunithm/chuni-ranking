@@ -9,6 +9,7 @@ export interface Env {
   FALLBACK_JACKET_BASE_URL?: string;
   ADMIN_USERS?: string;
   SITE_ACCESS_PASSWORD?: string;
+  CHUNISUPPORT_API_TOKEN?: string;
 }
 
 export interface Variables {

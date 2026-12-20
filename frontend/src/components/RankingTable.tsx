@@ -254,8 +254,10 @@ export function RankingTable({
         return b.highScore - a.highScore;
       }
       if (sortCol === 'level') {
-        const la = a.constValue ?? a.levelCode;
-        const lb = b.constValue ?? b.levelCode;
+        const fallbackConst = (code: number) =>
+          code === 24 ? 16.0 : code === 23 ? 15.5 : 15.0;
+        const la = a.constValue ?? fallbackConst(a.levelCode);
+        const lb = b.constValue ?? fallbackConst(b.levelCode);
         if (la !== lb) return factor * (la - lb);
         return factor * (a.levelCode - b.levelCode);
       }
@@ -652,8 +654,12 @@ export function RankingTable({
 
                   <td className="whitespace-nowrap px-3 py-3">
                     <div className="font-bold text-slate-200">Lv.{rec.levelLabel}</div>
-                    {rec.constValue !== null && (
-                      <div className="text-xs text-slate-400">定数 {rec.constValue.toFixed(1)}</div>
+                    {rec.constValue !== null ? (
+                      <div className="font-mono text-xs font-semibold text-sky-300/90">
+                        定数 {rec.constValue.toFixed(1)}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500">定数 --</div>
                     )}
                   </td>
 

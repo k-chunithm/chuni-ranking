@@ -1,6 +1,4 @@
 {
-  "workers_dev": true,
-  "preview_urls": false,
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "chuni-ranking-worker",
   "main": "src/index.ts",
