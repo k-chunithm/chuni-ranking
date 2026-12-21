@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="16" y1="16" x2="496" y2="496">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+    <linearGradient id="rainbow" gradientUnits="userSpaceOnUse" x1="164" y1="436" x2="348" y2="436">
+      <stop offset="0%" stop-color="#f472b6" />
+      <stop offset="25%" stop-color="#fb923c" />
+      <stop offset="50%" stop-color="#facc15" />
+      <stop offset="75%" stop-color="#4ade80" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded tile background matching Navbar brand badge -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)" />
+
+  <!-- Bold Trophy silhouette -->
+  <g fill="none" stroke="#020617" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M156 146 H108 C88 146 76 162 76 184 C76 224 108 254 156 258" />
+    <path d="M356 146 H404 C424 146 436 162 436 184 C436 224 404 254 356 258" />
+    <path d="M156 114 H356 V216 C356 274 311 318 256 318 C201 318 156 274 156 216 Z" fill="#020617" />
+    <line x1="256" y1="318" x2="256" y2="386" />
+    <path d="M172 394 H340" stroke-width="42" />
+  </g>
+
+  <!-- Gold Top-Rank Star inside Trophy -->
+  <polygon
+    points="256,150 273,188 314,193 283,221 291,262 256,241 221,262 229,221 198,193 239,188"
+    fill="#fde047"
+  />
+
+  <!-- Rainbow accent bar -->
+  <rect x="164" y="434" width="184" height="18" rx="9" fill="url(#rainbow)" />
+</svg>

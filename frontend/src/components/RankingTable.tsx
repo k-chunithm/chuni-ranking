@@ -503,7 +503,7 @@ export function RankingTable({
               <th
                 scope="col"
                 aria-sort={sortCol === 'level' ? sortDir : undefined}
-                className="border-b border-slate-800 p-0"
+                className="whitespace-nowrap border-b border-slate-800 p-0"
               >
                 <button
                   type="button"
@@ -653,13 +653,13 @@ export function RankingTable({
                   </th>
 
                   <td className="whitespace-nowrap px-3 py-3">
-                    <div className="font-bold text-slate-200">Lv.{rec.levelLabel}</div>
+                    <div className="font-bold text-white">Lv.{rec.levelLabel}</div>
                     {rec.constValue !== null ? (
-                      <div className="font-mono text-xs font-semibold text-sky-300/90">
-                        定数 {rec.constValue.toFixed(1)}
+                      <div className="text-xs font-semibold text-white">
+                        ({rec.constValue.toFixed(1)})
                       </div>
                     ) : (
-                      <div className="text-[11px] text-slate-500">定数 --</div>
+                      <div className="text-xs text-white">(--)</div>
                     )}
                   </td>
 
