@@ -411,7 +411,7 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     expect(recordsAfter.find((r) => r.title === 'YOUNITHM')?.currentRank).toBe(25);
   });
 
-  it('非公開設定 (is_public = false) のユーザーは一覧に一切出ず、他人・未ログインからの閲覧が 403 で完全遮断される', async () => {
+  it('非公開設定 (is_public = false) のユーザーは一覧に統計マスク済(isPublic=false)で表示され、他人・未ログインからの詳細閲覧が 403 で完全遮断される', async () => {
     const regSecret = await req('/api/v1/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -423,6 +423,40 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
       }),
     });
     const { token: secretToken } = (await regSecret.json()) as { token: string };
+
+    // 非公開ユーザーにデータを1件入れておき、一覧APIでスコアやランクイン数が漏洩しないことも検証する
+    const stageSecret = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['16'],
+        player: { playerName: '秘密のCHUNI名', rating: 17.45 },
+        records: [
+          {
+            idx: 3100,
+            difficulty: 'ULTIMA',
+            diffNum: 4,
+            levelCode: 24,
+            levelLabel: '16',
+            title: 'Secret Lv16',
+            highScore: 1010000,
+            rank: 1,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: secretImpTok } = (await stageSecret.json()) as { importToken: string };
+    await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${secretToken}`,
+      },
+      body: JSON.stringify({ importToken: secretImpTok }),
+    });
 
     const regOther = await req('/api/v1/auth/register', {
       method: 'POST',
@@ -436,10 +470,39 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     });
     const { token: otherToken } = (await regOther.json()) as { token: string };
 
-    // 1. 公開プレイヤー一覧には public_player のみ含まれ、secret_player は除外される
+    // 1. プレイヤー一覧には公開ユーザーが先、非公開ユーザーが後に含まれ、非公開ユーザーの統計はすべて null でマスクされる
     const listRes = await req('/api/v1/users');
-    const { users } = (await listRes.json()) as { users: Array<{ username: string }> };
-    expect(users.map((u) => u.username)).toEqual(['public_player']);
+    const { users } = (await listRes.json()) as {
+      users: Array<{
+        username: string;
+        displayName: string;
+        isPublic: boolean;
+        chuniPlayerName: string | null;
+        chuniRating: number | null;
+        rankedInTotal: number | null;
+        avgRank: number | null;
+        lastImportedAt: string | null;
+      }>;
+    };
+    expect(users.map((u) => u.username)).toEqual(['public_player', 'secret_player']);
+    const secretEntry = users.find((u) => u.username === 'secret_player')!;
+    expect(secretEntry).toMatchObject({
+      username: 'secret_player',
+      displayName: '非公開ランカー',
+      isPublic: false,
+      chuniPlayerName: null,
+      chuniRating: null,
+      rankedInTotal: null,
+      avgRank: null,
+      lastImportedAt: null,
+    });
+
+    // CHUNITHMプレイヤー名での検索で非公開ユーザーがヒットして身バレしないことも検証
+    const chuniNameSearch = await req(`/api/v1/users?q=${encodeURIComponent('秘密のCHUNI名')}`);
+    const chuniNameSearchData = (await chuniNameSearch.json()) as {
+      users: Array<{ username: string }>;
+    };
+    expect(chuniNameSearchData.users).toHaveLength(0);
 
     // 2. 未ログインおよび他ユーザーからのアクセスは 403 で遮断される
     const guestView = await req('/api/v1/users/secret_player');
@@ -455,11 +518,41 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     });
     expect(otherRecordsView.status).toBe(403);
 
-    // 3. 本人からは正常に閲覧できる
+    // 3. 本人および管理者 (k_chunithm) からは正常に閲覧できる
     const ownerView = await req('/api/v1/users/secret_player', {
       headers: { Authorization: `Bearer ${secretToken}` },
     });
     expect(ownerView.status).toBe(200);
+
+    const regAdmin = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'k_chunithm',
+        password: 'password1234',
+        displayName: 'けー',
+        isPublic: true,
+      }),
+    });
+    const { token: adminToken } = (await regAdmin.json()) as { token: string };
+
+    const adminView = await req('/api/v1/users/secret_player', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminView.status).toBe(200);
+    const adminDash = (await adminView.json()) as {
+      profile: { username: string; isPublic: boolean; isOwner: boolean };
+    };
+    expect(adminDash.profile).toMatchObject({
+      username: 'secret_player',
+      isPublic: false,
+      isOwner: false,
+    });
+
+    const adminRecordsView = await req('/api/v1/users/secret_player/records', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminRecordsView.status).toBe(200);
   });
 
   it('/bm/loader.js がランタイムURL注入済みのJavaScriptを返す', async () => {

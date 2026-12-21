@@ -12,7 +12,7 @@ export function HomePage() {
   useEffect(() => {
     api
       .listPublicUsers('', 'total')
-      .then((res) => setTopUsers(res.users.slice(0, 6)))
+      .then((res) => setTopUsers(res.users.filter((u) => u.isPublic !== false).slice(0, 6)))
       .catch(() => {});
   }, []);
 
@@ -69,7 +69,7 @@ export function HomePage() {
               className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/90 px-5 py-3.5 text-sm font-bold text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"
             >
               <Users className="h-4 w-4 text-indigo-400" aria-hidden="true" />
-              <span>公開プレイヤーを見る</span>
+              <span>プレイヤー一覧を見る</span>
             </Link>
           </div>
         </div>

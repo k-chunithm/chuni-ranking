@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, Trophy, Users } from 'lucide-react';
+import { Lock, Search, Trophy, Users } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import type { PublicUserListItem } from '../lib/types';
 
 function formatDate(iso: string | null): string {
@@ -16,6 +17,8 @@ function formatDate(iso: string | null): string {
 }
 
 export function UsersListPage() {
+  const { user: authUser } = useAuth();
+  const canAdminViewPrivate = Boolean(authUser?.isAdmin);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'total' | 'lv16' | 'lv15p' | 'avg_rank' | 'updated'>('total');
   const [users, setUsers] = useState<PublicUserListItem[]>([]);
@@ -39,10 +42,10 @@ export function UsersListPage() {
         <div>
           <h1 className="flex items-center gap-2.5 text-2xl font-black text-white sm:text-3xl">
             <Users className="h-7 w-7 text-sky-400" aria-hidden="true" />
-            <span>公開プレイヤー一覧</span>
+            <span>プレイヤー一覧</span>
           </h1>
           <p className="mt-1 text-sm text-slate-400">
-            ランキング状況を「公開」に設定しているプレイヤーの一覧です（非公開設定のユーザーは表示されません）。
+            登録プレイヤーの一覧です。非公開設定のユーザーは鍵マークが表示され、プロフィールへのアクセスや統計の閲覧はできません。
           </p>
         </div>
       </div>
@@ -91,79 +94,165 @@ export function UsersListPage() {
         <div className="py-14 text-center text-sm text-slate-400">プレイヤーを検索中...</div>
       ) : users.length === 0 ? (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 py-14 text-center text-sm text-slate-400">
-          該当する公開プレイヤーが見つかりませんでした。
+          該当するプレイヤーが見つかりませんでした。
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
-          {users.map((u, idx) => (
-            <Link
-              key={u.username}
-              to={`/users/${encodeURIComponent(u.username)}`}
-              className="group flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/90 p-5 transition hover:border-sky-500/50 hover:bg-slate-800/80"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      {idx < 3 && sort === 'total' && !query && (
-                        <Trophy
-                          className={`h-4 w-4 shrink-0 ${
-                            idx === 0
-                              ? 'text-amber-400'
-                              : idx === 1
-                                ? 'text-slate-300'
-                                : 'text-amber-700'
-                          }`}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <h2 className="truncate text-base font-black text-white group-hover:text-sky-300">
-                        {u.displayName}
-                      </h2>
+          {users.map((u, idx) => {
+            const isPrivate = u.isPublic === false;
+
+            if (isPrivate) {
+              const privateCardBody = (
+                <>
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Lock
+                            className="h-4 w-4 shrink-0 text-amber-400"
+                            aria-label="非公開ユーザー"
+                          />
+                          <h2
+                            className={`truncate text-base font-black ${
+                              canAdminViewPrivate
+                                ? 'text-white group-hover:text-amber-300'
+                                : 'text-slate-200'
+                            }`}
+                          >
+                            {u.displayName}
+                          </h2>
+                        </div>
+                        <div className="truncate text-xs text-slate-500">@{u.username}</div>
+                      </div>
+
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
+                        <Lock className="h-3 w-3" aria-hidden="true" />
+                        <span>非公開</span>
+                      </span>
                     </div>
-                    <div className="truncate text-xs text-slate-400">
-                      @{u.username}
-                      {u.chuniPlayerName ? ` ・ CHUNI: ${u.chuniPlayerName}` : ''}
+
+                    <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-950/60 p-3 text-center">
+                      <div>
+                        <div className="text-[10px] font-bold text-slate-500">TOP 100</div>
+                        <div className="pt-1.5 text-xs font-bold text-slate-500">非公開</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold text-slate-500">1位 / TOP10</div>
+                        <div className="pt-1.5 text-xs font-bold text-slate-500">非公開</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold text-slate-500">平均順位</div>
+                        <div className="pt-1.5 text-xs font-bold text-slate-500">非公開</div>
+                      </div>
                     </div>
                   </div>
 
-                  {u.chuniRating !== null && (
-                    <span className="shrink-0 rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-xs font-bold text-amber-300">
-                      {u.chuniRating.toFixed(2)}
-                    </span>
-                  )}
+                  <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
+                    <span>Lv16 / 15+ / 15: 非公開</span>
+                    {canAdminViewPrivate ? (
+                      <span className="font-bold text-amber-300/90">管理者閲覧可 &rarr;</span>
+                    ) : (
+                      <span>更新: 非公開</span>
+                    )}
+                  </div>
+                </>
+              );
+
+              if (canAdminViewPrivate) {
+                return (
+                  <Link
+                    key={u.username}
+                    to={`/users/${encodeURIComponent(u.username)}`}
+                    className="group flex flex-col justify-between rounded-2xl border border-amber-500/25 bg-slate-900/75 p-5 transition hover:border-amber-400/60 hover:bg-slate-800/80"
+                  >
+                    {privateCardBody}
+                  </Link>
+                );
+              }
+
+              return (
+                <div
+                  key={u.username}
+                  aria-disabled="true"
+                  className="flex cursor-not-allowed select-none flex-col justify-between rounded-2xl border border-slate-800/80 bg-slate-900/55 p-5 opacity-85"
+                >
+                  {privateCardBody}
+                </div>
+              );
+            }
+
+            return (
+              <Link
+                key={u.username}
+                to={`/users/${encodeURIComponent(u.username)}`}
+                className="group flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/90 p-5 transition hover:border-sky-500/50 hover:bg-slate-800/80"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        {idx < 3 && sort === 'total' && !query && (
+                          <Trophy
+                            className={`h-4 w-4 shrink-0 ${
+                              idx === 0
+                                ? 'text-amber-400'
+                                : idx === 1
+                                  ? 'text-slate-300'
+                                  : 'text-amber-700'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <h2 className="truncate text-base font-black text-white group-hover:text-sky-300">
+                          {u.displayName}
+                        </h2>
+                      </div>
+                      <div className="truncate text-xs text-slate-400">
+                        @{u.username}
+                        {u.chuniPlayerName ? ` ・ CHUNI: ${u.chuniPlayerName}` : ''}
+                      </div>
+                    </div>
+
+                    {u.chuniRating !== null && (
+                      <span className="shrink-0 rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-xs font-bold text-amber-300">
+                        {u.chuniRating.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-950/70 p-3 text-center">
+                    <div>
+                      <div className="text-[10px] font-bold text-slate-400">TOP 100</div>
+                      <div className="text-lg font-black text-sky-300">
+                        {u.rankedInTotal ?? 0}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold text-slate-400">1位 / TOP10</div>
+                      <div className="pt-1 text-sm font-bold text-amber-300">
+                        {u.top1Total ?? 0} / {u.top10Total ?? 0}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold text-slate-400">平均順位</div>
+                      <div className="pt-1 text-sm font-bold text-white">
+                        {u.avgRank !== null ? `${u.avgRank.toFixed(1)}位` : '--'}
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-950/70 p-3 text-center">
-                  <div>
-                    <div className="text-[10px] font-bold text-slate-400">TOP 100</div>
-                    <div className="text-lg font-black text-sky-300">{u.rankedInTotal}</div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] font-bold text-slate-400">1位 / TOP10</div>
-                    <div className="text-sm font-bold text-amber-300 pt-1">
-                      {u.top1Total} / {u.top10Total}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] font-bold text-slate-400">平均順位</div>
-                    <div className="text-sm font-bold text-white pt-1">
-                      {u.avgRank !== null ? `${u.avgRank.toFixed(1)}位` : '--'}
-                    </div>
-                  </div>
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
+                  <span>
+                    Lv16: <b className="text-fuchsia-300">{u.rankedInLv16 ?? 0}</b> ・ 15+:{' '}
+                    <b className="text-violet-300">{u.rankedInLv15p ?? 0}</b> ・ 15:{' '}
+                    <b className="text-sky-300">{u.rankedInLv15 ?? 0}</b>
+                  </span>
+                  <span>更新: {formatDate(u.lastImportedAt)}</span>
                 </div>
-              </div>
-
-              <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
-                <span>
-                  Lv16: <b className="text-fuchsia-300">{u.rankedInLv16}</b> ・ 15+:{' '}
-                  <b className="text-violet-300">{u.rankedInLv15p}</b> ・ 15:{' '}
-                  <b className="text-sky-300">{u.rankedInLv15}</b>
-                </span>
-                <span>更新: {formatDate(u.lastImportedAt)}</span>
-              </div>
-            </Link>
-          ))}
+              </Link>
+            );
+          })}
         </div>
       )}
     </div>

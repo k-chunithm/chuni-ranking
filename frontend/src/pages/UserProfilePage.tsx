@@ -87,7 +87,7 @@ export function UserProfilePage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>公開プレイヤー一覧へ戻る</span>
+            <span>プレイヤー一覧へ戻る</span>
           </Link>
         </div>
       </div>
@@ -105,7 +105,7 @@ export function UserProfilePage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-bold text-slate-200 hover:bg-slate-700"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>公開プレイヤー一覧へ戻る</span>
+            <span>プレイヤー一覧へ戻る</span>
           </Link>
         </div>
       </div>
@@ -121,7 +121,7 @@ export function UserProfilePage() {
             className="inline-flex items-center gap-1 text-xs font-bold text-sky-400 hover:text-sky-300"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>公開プレイヤー一覧</span>
+            <span>プレイヤー一覧</span>
           </Link>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -129,6 +129,12 @@ export function UserProfilePage() {
             <span className="text-sm font-semibold text-slate-400">
               @{dashboard.profile.username}
             </span>
+            {!dashboard.profile.isPublic && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold text-amber-300">
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                <span>{dashboard.profile.isOwner ? '非公開' : '非公開（管理者閲覧）'}</span>
+              </span>
+            )}
           </div>
 
           {dashboard.profile.chuniPlayerName && (

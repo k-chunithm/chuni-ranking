@@ -16,15 +16,16 @@ export interface AuthUser {
 export interface PublicUserListItem {
   username: string;
   displayName: string;
+  isPublic?: boolean;
   chuniPlayerName: string | null;
   chuniRating: number | null;
   chuniHonorText: string | null;
-  rankedInTotal: number;
-  rankedInLv16: number;
-  rankedInLv15p: number;
-  rankedInLv15: number;
-  top10Total: number;
-  top1Total: number;
+  rankedInTotal: number | null;
+  rankedInLv16: number | null;
+  rankedInLv15p: number | null;
+  rankedInLv15: number | null;
+  top10Total: number | null;
+  top1Total: number | null;
   avgRank: number | null;
   lastImportedAt: string | null;
 }

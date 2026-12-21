@@ -8,35 +8,43 @@ export const userRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 /**
  * GET /api/v1/users
- * 公開設定 (is_public = 1) のプレイヤー一覧・検索
+ * 登録プレイヤー一覧・検索（非公開ユーザーも含め、非公開の場合は統計・CHUNITHM情報をすべてマスクして返却）
  */
 userRoutes.get('/', async (c) => {
   const q = (c.req.query('q') || '').trim().toLowerCase();
   const sort = c.req.query('sort') || 'total';
 
-  let orderBy = 'ranked_in_total DESC, ranked_in_lv16 DESC, ranked_in_lv15p DESC, last_imported_at DESC';
+  // 非公開ユーザーの内部スコアや順位が並び順から推測されないよう、公開ユーザーのみ統計ソートを適用し非公開ユーザーは後ろに並べる
+  const pubTotal = 'CASE WHEN is_public = 1 THEN ranked_in_total ELSE 0 END';
+  const pubLv16 = 'CASE WHEN is_public = 1 THEN ranked_in_lv16 ELSE 0 END';
+  const pubLv15p = 'CASE WHEN is_public = 1 THEN ranked_in_lv15p ELSE 0 END';
+  const pubUpdated = "CASE WHEN is_public = 1 THEN COALESCE(last_imported_at, '') ELSE '' END";
+  const pubAvgRank =
+    'CASE WHEN is_public = 1 THEN (CASE WHEN avg_rank IS NULL THEN 999 ELSE avg_rank END) ELSE 999 END';
+
+  let orderBy = `is_public DESC, ${pubTotal} DESC, ${pubLv16} DESC, ${pubLv15p} DESC, ${pubUpdated} DESC, created_at DESC, username ASC`;
   if (sort === 'lv16') {
-    orderBy = 'ranked_in_lv16 DESC, ranked_in_total DESC, last_imported_at DESC';
+    orderBy = `is_public DESC, ${pubLv16} DESC, ${pubTotal} DESC, ${pubUpdated} DESC, created_at DESC, username ASC`;
   } else if (sort === 'lv15p') {
-    orderBy = 'ranked_in_lv15p DESC, ranked_in_total DESC, last_imported_at DESC';
+    orderBy = `is_public DESC, ${pubLv15p} DESC, ${pubTotal} DESC, ${pubUpdated} DESC, created_at DESC, username ASC`;
   } else if (sort === 'updated') {
-    orderBy = 'last_imported_at DESC, ranked_in_total DESC';
+    orderBy = `is_public DESC, ${pubUpdated} DESC, ${pubTotal} DESC, created_at DESC, username ASC`;
   } else if (sort === 'avg_rank') {
-    orderBy = 'CASE WHEN avg_rank IS NULL THEN 999 ELSE avg_rank END ASC, ranked_in_total DESC';
+    orderBy = `is_public DESC, ${pubAvgRank} ASC, ${pubTotal} DESC, created_at DESC, username ASC`;
   }
 
   let sql = `
-    SELECT username, display_name, chuni_player_name, chuni_rating, chuni_honor_text,
+    SELECT username, display_name, is_public,
+           chuni_player_name, chuni_rating, chuni_honor_text,
            ranked_in_total, ranked_in_lv16, ranked_in_lv15p, ranked_in_lv15,
            top10_total, top1_total, avg_rank, last_imported_at
     FROM users
-    WHERE is_public = 1
   `;
   const binds: string[] = [];
 
   if (q) {
     const like = `%${q}%`;
-    sql += ` AND (LOWER(username) LIKE ? OR LOWER(display_name) LIKE ? OR LOWER(COALESCE(chuni_player_name, '')) LIKE ?)`;
+    sql += ` WHERE (LOWER(username) LIKE ? OR LOWER(display_name) LIKE ? OR (is_public = 1 AND LOWER(COALESCE(chuni_player_name, '')) LIKE ?))`;
     binds.push(like, like, like);
   }
 
@@ -46,21 +54,44 @@ userRoutes.get('/', async (c) => {
   const res = binds.length > 0 ? await stmt.bind(...binds).all() : await stmt.all();
 
   return c.json({
-    users: (res.results || []).map((r: Record<string, unknown>) => ({
-      username: r.username,
-      displayName: r.display_name,
-      chuniPlayerName: r.chuni_player_name,
-      chuniRating: r.chuni_rating,
-      chuniHonorText: r.chuni_honor_text,
-      rankedInTotal: r.ranked_in_total,
-      rankedInLv16: r.ranked_in_lv16,
-      rankedInLv15p: r.ranked_in_lv15p,
-      rankedInLv15: r.ranked_in_lv15,
-      top10Total: r.top10_total,
-      top1Total: r.top1_total,
-      avgRank: r.avg_rank,
-      lastImportedAt: r.last_imported_at,
-    })),
+    users: (res.results || []).map((r: Record<string, unknown>) => {
+      const isPublic = r.is_public === 1;
+      if (!isPublic) {
+        return {
+          username: r.username,
+          displayName: r.display_name,
+          isPublic: false,
+          chuniPlayerName: null,
+          chuniRating: null,
+          chuniHonorText: null,
+          rankedInTotal: null,
+          rankedInLv16: null,
+          rankedInLv15p: null,
+          rankedInLv15: null,
+          top10Total: null,
+          top1Total: null,
+          avgRank: null,
+          lastImportedAt: null,
+        };
+      }
+
+      return {
+        username: r.username,
+        displayName: r.display_name,
+        isPublic: true,
+        chuniPlayerName: r.chuni_player_name,
+        chuniRating: r.chuni_rating,
+        chuniHonorText: r.chuni_honor_text,
+        rankedInTotal: r.ranked_in_total,
+        rankedInLv16: r.ranked_in_lv16,
+        rankedInLv15p: r.ranked_in_lv15p,
+        rankedInLv15: r.ranked_in_lv15,
+        top10Total: r.top10_total,
+        top1Total: r.top1_total,
+        avgRank: r.avg_rank,
+        lastImportedAt: r.last_imported_at,
+      };
+    }),
   });
 });
 
@@ -72,7 +103,7 @@ userRoutes.get('/:username', async (c) => {
   const targetUsername = c.req.param('username');
   const authUser = requireAuthUser(c);
 
-  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser);
+  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser, c.env);
   if (!access.ok) {
     return c.json({ error: access.error }, access.status);
   }
@@ -286,7 +317,7 @@ userRoutes.get('/:username/records', async (c) => {
   const targetUsername = c.req.param('username');
   const authUser = requireAuthUser(c);
 
-  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser);
+  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser, c.env);
   if (!access.ok) {
     return c.json({ error: access.error }, access.status);
   }
@@ -400,7 +431,7 @@ userRoutes.get('/:username/charts/:chartId/history', async (c) => {
     return c.json({ error: '譜面IDが不正です' }, 400);
   }
 
-  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser);
+  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser, c.env);
   if (!access.ok) {
     return c.json({ error: access.error }, access.status);
   }
@@ -483,7 +514,7 @@ userRoutes.get('/:username/sessions', async (c) => {
   const targetUsername = c.req.param('username');
   const authUser = requireAuthUser(c);
 
-  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser);
+  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser, c.env);
   if (!access.ok) {
     return c.json({ error: access.error }, access.status);
   }
@@ -529,7 +560,7 @@ userRoutes.get('/:username/compare', async (c) => {
     return c.json({ error: '比較元のセッションID(from)と比較先のセッションID(to)を指定してください' }, 400);
   }
 
-  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser);
+  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser, c.env);
   if (!access.ok) {
     return c.json({ error: access.error }, access.status);
   }

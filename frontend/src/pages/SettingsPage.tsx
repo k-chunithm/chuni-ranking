@@ -365,7 +365,7 @@ export function SettingsPage() {
               <div>
                 <div className="text-sm font-bold">公開（他プレイヤーも閲覧可）</div>
                 <div className="mt-0.5 text-xs opacity-80">
-                  公開プレイヤー一覧に掲載され、/users/{user.username} で共有できます。
+                  プレイヤー一覧にランキング統計が掲載され、/users/{user.username} で共有できます。
                 </div>
               </div>
             </button>
@@ -383,7 +383,7 @@ export function SettingsPage() {
               <div>
                 <div className="text-sm font-bold">非公開（自分のみ閲覧可）</div>
                 <div className="mt-0.5 text-xs opacity-80">
-                  一覧・検索から除外され、URL直接アクセスでも他人は一切閲覧できません。
+                  一覧には鍵マーク付きで名前のみ表示され（TOP100や平均順位などはすべて非公開）、詳細ページへのアクセスは遮断されます。
                 </div>
               </div>
             </button>

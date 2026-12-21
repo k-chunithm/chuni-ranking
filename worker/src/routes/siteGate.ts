@@ -9,7 +9,9 @@ import {
   timingSafeEqualHex,
   verifySiteAccessToken,
 } from '../crypto';
-import { requireAuthUser } from '../middleware';
+import { isAdminUser, requireAuthUser } from '../middleware';
+
+export { isAdminUser };
 
 const SITE_GATE_KEY = 'access_gate';
 
@@ -18,15 +20,6 @@ interface StoredGateValue {
   passwordHash: string;
   passwordSalt: string;
   version: number;
-}
-
-export function isAdminUser(env: Env, username: string | null | undefined): boolean {
-  if (!username) return false;
-  const admins = (env.ADMIN_USERS || 'k_chunithm')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  return admins.includes(username.trim().toLowerCase());
 }
 
 async function getStoredGateRow(

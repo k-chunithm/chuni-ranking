@@ -42,14 +42,27 @@ export interface UserVisibilityRow {
   created_at: string;
 }
 
+export function isAdminUser(
+  env: Pick<Env, 'ADMIN_USERS'> | undefined,
+  username: string | null | undefined
+): boolean {
+  if (!username) return false;
+  const admins = (env?.ADMIN_USERS || 'k_chunithm')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return admins.includes(username.trim().toLowerCase());
+}
+
 /**
  * 共通公開/非公開認可ガード
- * 非公開設定 (is_public === 0) のユーザーは本人以外一切参照不可とする
+ * 非公開設定 (is_public === 0) のユーザーは本人および管理者 (k_chunithm) 以外一切参照不可とする
  */
 export async function checkCanViewUser(
   db: D1Database,
   targetUsername: string,
-  authUser: string | null
+  authUser: string | null,
+  env?: Pick<Env, 'ADMIN_USERS'>
 ): Promise<
   | { ok: true; user: UserVisibilityRow; isOwner: boolean }
   | { ok: false; status: 403 | 404; error: string }
@@ -70,7 +83,8 @@ export async function checkCanViewUser(
   }
 
   const isOwner = authUser === row.username;
-  if (!isOwner && row.is_public === 0) {
+  const isAdmin = isAdminUser(env, authUser);
+  if (!isOwner && !isAdmin && row.is_public === 0) {
     return { ok: false, status: 403, error: 'このユーザーのランキング状況は非公開に設定されています' };
   }
 
