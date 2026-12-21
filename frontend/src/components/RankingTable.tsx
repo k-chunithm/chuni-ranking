@@ -34,6 +34,25 @@ function formatScore(score: number | null | undefined): string {
   return score.toLocaleString('ja-JP');
 }
 
+function formatShortClearLamp(lamp: string): string {
+  switch (lamp) {
+    case 'CATASTROPHY':
+      return 'CTS';
+    case 'ABSOLUTE':
+      return 'ABS';
+    case 'BRAVE':
+      return 'BRV';
+    case 'HARD':
+      return 'HRD';
+    case 'CLEAR':
+      return 'CLR';
+    case 'FAILED':
+      return 'FLD';
+    default:
+      return lamp;
+  }
+}
+
 function getDiffBadgeClass(diff: Difficulty): string {
   if (diff === 'ULTIMA') {
     return 'bg-rose-950/90 text-rose-300 border border-rose-500/50';
@@ -48,20 +67,20 @@ function getRankBadge(rec: ChartRankingRecord) {
   if (rec.currentRank !== null) {
     if (rec.currentRank === 1) {
       return (
-        <span className="inline-flex items-center rounded-lg bg-gradient-to-r from-amber-400 to-yellow-300 px-2.5 py-1 text-sm font-black text-slate-950 shadow-sm shadow-amber-400/30">
+        <span className="inline-flex items-center whitespace-nowrap rounded-md bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-xs font-black text-slate-950 shadow-sm shadow-amber-400/30 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-sm">
           1位
         </span>
       );
     }
     if (rec.currentRank <= 10) {
       return (
-        <span className="inline-flex items-center rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-sm font-black text-amber-200">
+        <span className="inline-flex items-center whitespace-nowrap rounded-md border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-xs font-black text-amber-200 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-sm">
           {rec.currentRank}位
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-sm font-extrabold text-sky-200">
+      <span className="inline-flex items-center whitespace-nowrap rounded-md border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-xs font-extrabold text-sky-200 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-sm">
         {rec.currentRank}位
       </span>
     );
@@ -69,60 +88,67 @@ function getRankBadge(rec: ChartRankingRecord) {
 
   if (isOutOfRankPlayed(rec)) {
     return (
-      <span className="inline-flex items-center rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-xs font-bold text-rose-200">
+      <span className="inline-flex items-center whitespace-nowrap rounded-md border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-bold text-rose-200 sm:rounded-lg sm:px-2.5 sm:py-1 sm:text-xs">
         圏外
       </span>
     );
   }
 
   return (
-    <span className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-slate-500">
+    <span className="inline-flex items-center whitespace-nowrap rounded-md border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[11px] text-slate-500 sm:rounded-lg sm:px-2 sm:py-1 sm:text-xs">
       未プレイ
     </span>
   );
 }
 
-function renderStatusDiff(rec: ChartRankingRecord) {
+function renderCompactStatusSub(rec: ChartRankingRecord) {
   if (rec.statusChange === 'NEW_IN') {
     return (
-      <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-xs font-bold text-emerald-300">
+      <span className="inline-block whitespace-nowrap rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold leading-none text-emerald-300 sm:text-[10px]">
         NEW IN
       </span>
     );
   }
   if (rec.statusChange === 'DROPPED_OUT') {
     return (
-      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-xs font-bold text-rose-300">
+      <span className="inline-block whitespace-nowrap rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold leading-none text-rose-300 sm:text-[10px]">
         圏外落ち
       </span>
     );
   }
   if (rec.rankDiff !== null && rec.rankDiff > 0) {
     return (
-      <span className="inline-flex items-center gap-0.5 text-xs font-bold text-emerald-400">
-        <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />+{rec.rankDiff}
+      <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] font-bold leading-none text-emerald-400 sm:text-xs">
+        <ArrowUp className="h-3 w-3" aria-hidden="true" />+{rec.rankDiff}
       </span>
     );
   }
   if (rec.rankDiff !== null && rec.rankDiff < 0) {
     return (
-      <span className="inline-flex items-center gap-0.5 text-xs font-bold text-rose-400">
-        <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+      <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[10px] font-bold leading-none text-rose-400 sm:text-xs">
+        <ArrowDown className="h-3 w-3" aria-hidden="true" />
         {rec.rankDiff}
       </span>
     );
   }
+  if (rec.bestEverRank !== null && (rec.currentRank === null || rec.bestEverRank < rec.currentRank)) {
+    return (
+      <span className="whitespace-nowrap text-[9px] leading-none text-slate-400 sm:text-[10px]">
+        最高{rec.bestEverRank}位
+      </span>
+    );
+  }
   if (rec.currentRank !== null) {
-    return <span className="text-xs font-semibold text-slate-500">±0</span>;
+    return <span className="text-[10px] font-semibold leading-none text-slate-500">±0</span>;
   }
   if (rec.prevHighScore !== null && rec.highScore > rec.prevHighScore) {
     return (
-      <span className="text-xs font-bold text-emerald-400">
+      <span className="whitespace-nowrap text-[10px] font-bold leading-none text-emerald-400">
         +{formatScore(rec.highScore - rec.prevHighScore)}
       </span>
     );
   }
-  return <span className="text-xs text-slate-600">--</span>;
+  return null;
 }
 
 export function RankingTable({
@@ -156,7 +182,6 @@ export function RankingTable({
     );
   };
 
-  // 全レベル合計での各フィルタ件数（選択中のレベルで0件だった場合の案内用）
   const matchesRankFilter = (r: ChartRankingRecord, filter: RankFilter): boolean => {
     if (filter === 'OUT_TOP10') return r.currentRank === null || r.currentRank > 10;
     if (filter === 'OUT_TOP30') return r.currentRank === null || r.currentRank > 30;
@@ -170,7 +195,6 @@ export function RankingTable({
     [records, rankFilter]
   );
 
-  // 現在の検索語・レベル・難易度フィルタに合致するベースリストと各圏外レンジのリアルタイム件数
   const baseMatched = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return records.filter((r) => {
@@ -214,7 +238,6 @@ export function RankingTable({
 
     return [...filtered].sort((a, b) => {
       if (sortCol === 'rank') {
-        // 未プレイ譜面は昇順・降順どちらでも常に末尾に配置し、降順(↓)クリック時は「圏外(プレイ済) → 100位 → 1位」の順で見やすく表示する
         const aUnplayed = isUnplayedChart(a);
         const bUnplayed = isUnplayedChart(b);
         if (aUnplayed !== bUnplayed) return aUnplayed ? 1 : -1;
@@ -223,7 +246,6 @@ export function RankingTable({
         const rb = b.currentRank ?? 999;
         if (ra !== rb) return factor * (ra - rb);
 
-        // 同じ順位（特に圏外同士）は 100枠目ボーダーまでの点差が小さい順 → ハイスコアが高い順で並べる
         const ba = a.pointsToBorder ?? 9999999;
         const bb = b.pointsToBorder ?? 9999999;
         if (ba !== bb) return ba - bb;
@@ -284,12 +306,12 @@ export function RankingTable({
 
   const renderSortIcon = (col: SortColumn) => {
     if (sortCol !== col) {
-      return <ArrowUpDown className="h-3.5 w-3.5 opacity-40" aria-hidden="true" />;
+      return <ArrowUpDown className="h-3 w-3 shrink-0 opacity-40 sm:h-3.5 sm:w-3.5" aria-hidden="true" />;
     }
     return sortDir === 'ascending' ? (
-      <ArrowUp className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+      <ArrowUp className="h-3 w-3 shrink-0 text-sky-400 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
     ) : (
-      <ArrowDown className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+      <ArrowDown className="h-3 w-3 shrink-0 text-sky-400 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
     );
   };
 
@@ -331,12 +353,14 @@ export function RankingTable({
     },
   ];
 
+  const cellDivider = 'border-r border-slate-800/90 last:border-r-0';
+
   return (
-    <section className="space-y-4">
+    <section className="space-y-3 sm:space-y-4">
       {/* フィルタバー */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1">
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className="relative min-w-[200px] flex-1">
             <label htmlFor="song-search-input" className="sr-only">
               曲名・アーティスト検索
             </label>
@@ -356,7 +380,7 @@ export function RankingTable({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
               {(['ALL', '16', '15+', '15'] as const).map((lv) => (
                 <button
                   key={lv}
@@ -373,7 +397,7 @@ export function RankingTable({
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
               {(['ALL', 'MASTER', 'ULTIMA'] as const).map((df) => (
                 <button
                   key={df}
@@ -402,7 +426,7 @@ export function RankingTable({
                 key={tab.value}
                 type="button"
                 onClick={() => setRankFilter(tab.value)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition sm:px-3 ${
                   isActive
                     ? tab.activeClass
                     : isOut100Tab
@@ -424,76 +448,75 @@ export function RankingTable({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-          <span>
-            表示中: <b className="text-slate-200">{filteredAndSorted.length}</b> 譜面（TOP100:{' '}
-            <b className="text-sky-300">{visibleSummary.ranked}</b> / 100位圏外:{' '}
-            <b className="text-rose-300">{visibleSummary.out}</b>
-            {visibleSummary.unplayed > 0 ? ` / 未プレイ: ${visibleSummary.unplayed}` : ''}）
-          </span>
-          <span>行をクリックすると順位・スコアの推移グラフを表示します</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              表示中: <b className="text-slate-200">{filteredAndSorted.length}</b> 譜面（TOP100:{' '}
+              <b className="text-sky-300">{visibleSummary.ranked}</b> / 圏外:{' '}
+              <b className="text-rose-300">{visibleSummary.out}</b>
+              {visibleSummary.unplayed > 0 ? ` / 未プレイ: ${visibleSummary.unplayed}` : ''}）
+            </span>
+            <button
+              type="button"
+              onClick={() => handleSort('diff', '前回比')}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold transition ${
+                sortCol === 'diff'
+                  ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                  : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <span>前回比順</span>
+              {renderSortIcon('diff')}
+            </button>
+          </div>
+          <span className="text-[11px] sm:text-xs">行タップで推移グラフを表示</span>
         </div>
       </div>
 
-      {/* スクリーンリーダー向けソート通知領域 (Modern Web Guidance 準拠) */}
+      {/* スクリーンリーダー向けソート通知領域 */}
       <div role="status" className="sr-status-region">
         {sortAnnouncement}
       </div>
 
-      {/* レスポンシブ＆ソート対応データテーブル */}
+      {/* レスポンシブ＆コンパクト対応データテーブル */}
       <div
         tabIndex={0}
         role="region"
         aria-labelledby={captionId}
         className="table-container-region max-h-[75vh] overflow-auto rounded-2xl border border-slate-800 bg-slate-900/90 shadow-xl"
       >
-        <table className="w-full min-w-[780px] border-separate border-spacing-0 text-left text-sm">
+        <table className="w-full min-w-[490px] border-separate border-spacing-0 text-left text-xs sm:min-w-[680px] sm:text-sm">
           <caption id={captionId} className="sr-status-region">
             対象譜面（Lv.15 / 15+ / 16）の全国ランキング順位一覧（圏外譜面を含む）
           </caption>
           <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur">
-            <tr className="border-b border-slate-800 text-xs font-bold uppercase tracking-wider text-slate-400">
+            <tr className="text-[11px] font-bold tracking-wide text-slate-400 sm:text-xs">
               <th
                 scope="col"
                 aria-sort={sortCol === 'rank' ? sortDir : undefined}
-                className="border-b border-slate-800 p-0"
+                className={`whitespace-nowrap border-b border-slate-800 p-0 ${cellDivider}`}
               >
                 <button
                   type="button"
                   aria-description="Sortable"
                   onClick={() => handleSort('rank', '全国順位')}
-                  className="flex min-h-[42px] w-full items-center gap-1.5 px-4 py-3 text-left hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                  className="flex min-h-[38px] w-full items-center justify-center gap-1 px-2 py-2.5 text-center hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400 sm:min-h-[42px] sm:px-3 sm:py-3"
                 >
-                  <span>全国順位</span>
+                  <span className="sm:hidden">順位</span>
+                  <span className="hidden sm:inline">全国順位</span>
                   {renderSortIcon('rank')}
                 </button>
               </th>
 
               <th
                 scope="col"
-                aria-sort={sortCol === 'diff' ? sortDir : undefined}
-                className="border-b border-slate-800 p-0"
-              >
-                <button
-                  type="button"
-                  aria-description="Sortable"
-                  onClick={() => handleSort('diff', '前回比')}
-                  className="flex min-h-[42px] w-full items-center gap-1.5 px-3 py-3 text-left hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
-                >
-                  <span>前回比</span>
-                  {renderSortIcon('diff')}
-                </button>
-              </th>
-
-              <th
-                scope="col"
                 aria-sort={sortCol === 'title' ? sortDir : undefined}
-                className="border-b border-slate-800 p-0"
+                className={`whitespace-nowrap border-b border-slate-800 p-0 ${cellDivider}`}
               >
                 <button
                   type="button"
                   aria-description="Sortable"
                   onClick={() => handleSort('title', '楽曲名')}
-                  className="flex min-h-[42px] w-full items-center gap-1.5 px-3 py-3 text-left hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                  className="flex min-h-[38px] w-full items-center gap-1 px-2 py-2.5 text-left hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400 sm:min-h-[42px] sm:px-3 sm:py-3"
                 >
                   <span>楽曲</span>
                   {renderSortIcon('title')}
@@ -503,13 +526,13 @@ export function RankingTable({
               <th
                 scope="col"
                 aria-sort={sortCol === 'level' ? sortDir : undefined}
-                className="whitespace-nowrap border-b border-slate-800 p-0"
+                className={`whitespace-nowrap border-b border-slate-800 p-0 ${cellDivider}`}
               >
                 <button
                   type="button"
                   aria-description="Sortable"
                   onClick={() => handleSort('level', 'レベル・定数')}
-                  className="flex min-h-[42px] w-full items-center gap-1.5 px-3 py-3 text-left hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                  className="flex min-h-[38px] w-full items-center justify-center gap-1 px-1.5 py-2.5 text-center hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400 sm:min-h-[42px] sm:px-3 sm:py-3"
                 >
                   <span>Lv / 定数</span>
                   {renderSortIcon('level')}
@@ -519,15 +542,16 @@ export function RankingTable({
               <th
                 scope="col"
                 aria-sort={sortCol === 'score' ? sortDir : undefined}
-                className="border-b border-slate-800 p-0"
+                className={`whitespace-nowrap border-b border-slate-800 p-0 ${cellDivider}`}
               >
                 <button
                   type="button"
                   aria-description="Sortable"
                   onClick={() => handleSort('score', 'ハイスコア')}
-                  className="flex min-h-[42px] w-full items-center justify-end gap-1.5 px-3 py-3 text-right hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                  className="flex min-h-[38px] w-full items-center justify-end gap-1 px-2 py-2.5 text-right hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400 sm:min-h-[42px] sm:px-3 sm:py-3"
                 >
-                  <span>HIGH SCORE</span>
+                  <span className="sm:hidden">SCORE</span>
+                  <span className="hidden sm:inline">HIGH SCORE</span>
                   {renderSortIcon('score')}
                 </button>
               </th>
@@ -535,15 +559,16 @@ export function RankingTable({
               <th
                 scope="col"
                 aria-sort={sortCol === 'borderDiff' ? sortDir : undefined}
-                className="border-b border-slate-800 p-0"
+                className={`whitespace-nowrap border-b border-slate-800 p-0 ${cellDivider}`}
               >
                 <button
                   type="button"
                   aria-description="Sortable"
                   onClick={() => handleSort('borderDiff', '100位ボーダー')}
-                  className="flex min-h-[42px] w-full items-center justify-end gap-1.5 px-3 py-3 text-right hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                  className="flex min-h-[38px] w-full items-center justify-end gap-1 px-2 py-2.5 text-right hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400 sm:min-h-[42px] sm:px-3 sm:py-3"
                 >
-                  <span>100枠目ボーダー</span>
+                  <span className="sm:hidden">100枠目</span>
+                  <span className="hidden sm:inline">100枠目ボーダー</span>
                   {renderSortIcon('borderDiff')}
                 </button>
               </th>
@@ -551,29 +576,33 @@ export function RankingTable({
               <th
                 scope="col"
                 aria-sort={sortCol === 'ajcCount' ? sortDir : undefined}
-                className="border-b border-slate-800 p-0"
+                className={`whitespace-nowrap border-b border-slate-800 p-0 ${cellDivider}`}
               >
                 <button
                   type="button"
                   aria-description="Sortable"
                   onClick={() => handleSort('ajcCount', 'TOP100理論値数')}
-                  className="flex min-h-[42px] w-full items-center justify-end gap-1.5 px-3 py-3 text-right hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                  className="flex min-h-[38px] w-full items-center justify-end gap-1 px-1.5 py-2.5 text-right hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400 sm:min-h-[42px] sm:px-3 sm:py-3"
                 >
-                  <span>理論値人数</span>
+                  <span className="sm:hidden">理論値</span>
+                  <span className="hidden sm:inline">理論値人数</span>
                   {renderSortIcon('ajcCount')}
                 </button>
               </th>
 
-              <th scope="col" className="border-b border-slate-800 px-3 py-3 text-center">
+              <th
+                scope="col"
+                className={`whitespace-nowrap border-b border-slate-800 px-1.5 py-2.5 text-center sm:px-2.5 sm:py-3 ${cellDivider}`}
+              >
                 推移
               </th>
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-slate-800/70">
+          <tbody>
             {filteredAndSorted.length === 0 ? (
               <tr>
-                <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
+                <td colSpan={7} className="px-4 py-12 text-center text-slate-400">
                   {rankFilter !== 'ALL' && levelFilter !== 'ALL' ? (
                     <div className="space-y-3">
                       <p>
@@ -602,143 +631,173 @@ export function RankingTable({
                 </td>
               </tr>
             ) : (
-              filteredAndSorted.map((rec) => (
-                <tr
-                  key={rec.chartId}
-                  onClick={() => onSelectChart(rec)}
-                  className="cursor-pointer transition-colors hover:bg-slate-800/60"
-                >
-                  <td className="whitespace-nowrap px-4 py-3">
-                    <div className="flex flex-col items-start gap-0.5">
-                      {getRankBadge(rec)}
-                      {rec.bestEverRank !== null &&
-                        (rec.currentRank === null || rec.bestEverRank < rec.currentRank) && (
-                          <span className="text-[10px] text-slate-400">
-                            最高 {rec.bestEverRank}位
+              filteredAndSorted.map((rec) => {
+                const subStatus = renderCompactStatusSub(rec);
+                return (
+                  <tr
+                    key={rec.chartId}
+                    onClick={() => onSelectChart(rec)}
+                    className="cursor-pointer transition-colors hover:bg-slate-800/60"
+                  >
+                    {/* 全国順位 + 前回比 (統合コンパクトセル) */}
+                    <td
+                      className={`whitespace-nowrap border-b border-slate-800/70 px-1.5 py-2 text-center align-middle sm:px-3 sm:py-2.5 ${cellDivider}`}
+                    >
+                      <div className="flex flex-col items-center justify-center gap-1">
+                        {getRankBadge(rec)}
+                        {subStatus}
+                      </div>
+                    </td>
+
+                    {/* 楽曲（スマホでは曲名・アーティスト名を ... 省略） */}
+                    <th
+                      scope="row"
+                      className={`max-w-[148px] border-b border-slate-800/70 px-2 py-2 font-normal align-middle sm:max-w-[270px] sm:px-3 sm:py-2.5 lg:max-w-[360px] ${cellDivider}`}
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
+                        <img
+                          src={getJacketUrl(rec.imageId)}
+                          alt=""
+                          loading="lazy"
+                          width={40}
+                          height={40}
+                          className="h-7 w-7 shrink-0 rounded-md border border-slate-700/80 bg-slate-800 object-cover sm:h-10 sm:w-10 sm:rounded-lg"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+                            <span
+                              className={`inline-block shrink-0 rounded px-1 py-0.5 text-[9px] font-black leading-none sm:px-1.5 sm:text-[10px] ${getDiffBadgeClass(
+                                rec.difficulty
+                              )}`}
+                            >
+                              {rec.difficulty === 'ULTIMA'
+                                ? 'ULT'
+                                : rec.difficulty === 'MASTER'
+                                  ? 'MAS'
+                                  : 'EXP'}
+                            </span>
+                            <span
+                              title={rec.title}
+                              className="block min-w-0 truncate font-bold text-white"
+                            >
+                              {rec.title}
+                            </span>
+                          </div>
+                          <div
+                            title={rec.artist}
+                            className="mt-0.5 truncate text-[10px] text-slate-400 sm:text-xs"
+                          >
+                            {rec.artist}
+                          </div>
+                        </div>
+                      </div>
+                    </th>
+
+                    {/* Lv / 定数 */}
+                    <td
+                      className={`whitespace-nowrap border-b border-slate-800/70 px-1.5 py-2 text-center align-middle sm:px-3 sm:py-2.5 ${cellDivider}`}
+                    >
+                      <div className="font-bold text-white">Lv.{rec.levelLabel}</div>
+                      {rec.constValue !== null ? (
+                        <div className="text-[11px] font-semibold text-white sm:text-xs">
+                          ({rec.constValue.toFixed(1)})
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-white sm:text-xs">(--)</div>
+                      )}
+                    </td>
+
+                    {/* HIGH SCORE + 短縮ランプ表記 (CTS / ABS / BRV / HRD / CLR) */}
+                    <td
+                      className={`whitespace-nowrap border-b border-slate-800/70 px-2 py-2 text-right align-middle sm:px-3 sm:py-2.5 ${cellDivider}`}
+                    >
+                      <div className="font-mono font-bold text-white">
+                        {rec.highScore > 0 ? formatScore(rec.highScore) : '--'}
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] font-bold leading-none">
+                        {rec.comboLamp !== 'NONE' && (
+                          <span
+                            className={
+                              rec.comboLamp === 'AJC'
+                                ? 'text-amber-300'
+                                : rec.comboLamp === 'AJ'
+                                  ? 'text-sky-300'
+                                  : 'text-emerald-300'
+                            }
+                          >
+                            {rec.comboLamp}
                           </span>
                         )}
-                    </div>
-                  </td>
-
-                  <td className="whitespace-nowrap px-3 py-3">{renderStatusDiff(rec)}</td>
-
-                  <th scope="row" className="px-3 py-3 font-normal">
-                    <div className="flex items-center gap-3">
-                      <img
-                        src={getJacketUrl(rec.imageId)}
-                        alt=""
-                        loading="lazy"
-                        width={42}
-                        height={42}
-                        className="h-10 w-10 shrink-0 rounded-lg border border-slate-700/80 bg-slate-800 object-cover"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-black ${getDiffBadgeClass(
-                              rec.difficulty
-                            )}`}
-                          >
-                            {rec.difficulty === 'ULTIMA'
-                              ? 'ULT'
-                              : rec.difficulty === 'MASTER'
-                                ? 'MAS'
-                                : 'EXP'}
+                        {rec.clearLamp !== 'NONE' && (
+                          <span title={rec.clearLamp} className="text-slate-400">
+                            {formatShortClearLamp(rec.clearLamp)}
                           </span>
-                          <span className="truncate font-bold text-white">{rec.title}</span>
-                        </div>
-                        <div className="truncate text-xs text-slate-400">{rec.artist}</div>
+                        )}
                       </div>
-                    </div>
-                  </th>
+                    </td>
 
-                  <td className="whitespace-nowrap px-3 py-3">
-                    <div className="font-bold text-white">Lv.{rec.levelLabel}</div>
-                    {rec.constValue !== null ? (
-                      <div className="text-xs font-semibold text-white">
-                        ({rec.constValue.toFixed(1)})
-                      </div>
-                    ) : (
-                      <div className="text-xs text-white">(--)</div>
-                    )}
-                  </td>
-
-                  <td className="whitespace-nowrap px-3 py-3 text-right">
-                    <div className="font-mono font-bold text-white">
-                      {rec.highScore > 0 ? formatScore(rec.highScore) : '--'}
-                    </div>
-                    <div className="flex items-center justify-end gap-1 text-[10px] font-bold">
-                      {rec.comboLamp !== 'NONE' && (
-                        <span
-                          className={
-                            rec.comboLamp === 'AJC'
-                              ? 'text-amber-300'
-                              : rec.comboLamp === 'AJ'
-                                ? 'text-sky-300'
-                                : 'text-emerald-300'
-                          }
-                        >
-                          {rec.comboLamp}
-                        </span>
-                      )}
-                      {rec.clearLamp !== 'NONE' && (
-                        <span className="text-slate-400">{rec.clearLamp}</span>
-                      )}
-                    </div>
-                  </td>
-
-                  <td className="whitespace-nowrap px-3 py-3 text-right">
-                    {rec.border100Score !== null ? (
-                      <div>
-                        <div className="font-mono text-xs text-slate-300">
-                          {formatScore(rec.border100Score)}
-                        </div>
-                        {isOutOfRankPlayed(rec) && rec.pointsToBorder !== null ? (
-                          rec.pointsToBorder > 0 ? (
-                            <div className="text-[11px] font-bold text-amber-300">
-                              あと +{formatScore(rec.pointsToBorder)}
-                            </div>
-                          ) : (
-                            <div className="text-[11px] font-bold text-amber-300">
-                              同点圏外 (あと +1)
-                            </div>
-                          )
-                        ) : rec.currentRank !== null ? (
-                          <div className="text-[10px] text-slate-500">
-                            ({rec.border100Rank ?? 100}位枠)
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <span className="text-xs text-slate-600">--</span>
-                    )}
-                  </td>
-
-                  <td className="whitespace-nowrap px-3 py-3 text-right">
-                    {rec.top100AjcCount !== null ? (
-                      <span className="font-mono text-xs font-semibold text-slate-300">
-                        {rec.top100AjcCount >= 100 ? '100+' : `${rec.top100AjcCount}人`}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-slate-600">--</span>
-                    )}
-                  </td>
-
-                  <td className="whitespace-nowrap px-3 py-3 text-center">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectChart(rec);
-                      }}
-                      aria-label={`${rec.title} のランキング推移グラフを表示`}
-                      className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800 p-2 text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/15"
+                    {/* 100枠目ボーダー */}
+                    <td
+                      className={`whitespace-nowrap border-b border-slate-800/70 px-2 py-2 text-right align-middle sm:px-3 sm:py-2.5 ${cellDivider}`}
                     >
-                      <LineChartIcon className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </td>
-                </tr>
-              ))
+                      {rec.border100Score !== null ? (
+                        <div>
+                          <div className="font-mono text-[11px] text-slate-300 sm:text-xs">
+                            {formatScore(rec.border100Score)}
+                          </div>
+                          {isOutOfRankPlayed(rec) && rec.pointsToBorder !== null ? (
+                            rec.pointsToBorder > 0 ? (
+                              <div className="mt-0.5 text-[10px] font-bold leading-none text-amber-300 sm:text-[11px]">
+                                +{formatScore(rec.pointsToBorder)}
+                              </div>
+                            ) : (
+                              <div className="mt-0.5 text-[10px] font-bold leading-none text-amber-300 sm:text-[11px]">
+                                同点(+1)
+                              </div>
+                            )
+                          ) : rec.currentRank !== null ? (
+                            <div className="mt-0.5 text-[10px] leading-none text-slate-500">
+                              ({rec.border100Rank ?? 100}位枠)
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-600">--</span>
+                      )}
+                    </td>
+
+                    {/* TOP100内理論値人数 */}
+                    <td
+                      className={`whitespace-nowrap border-b border-slate-800/70 px-1.5 py-2 text-right align-middle sm:px-3 sm:py-2.5 ${cellDivider}`}
+                    >
+                      {rec.top100AjcCount !== null ? (
+                        <span className="font-mono text-[11px] font-semibold text-slate-300 sm:text-xs">
+                          {rec.top100AjcCount >= 100 ? '100+' : `${rec.top100AjcCount}人`}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-600">--</span>
+                      )}
+                    </td>
+
+                    {/* 推移グラフボタン */}
+                    <td
+                      className={`whitespace-nowrap border-b border-slate-800/70 px-1.5 py-2 text-center align-middle sm:px-2.5 sm:py-2.5 ${cellDivider}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectChart(rec);
+                        }}
+                        aria-label={`${rec.title} のランキング推移グラフを表示`}
+                        className="inline-flex items-center justify-center rounded-md border border-slate-700 bg-slate-800 p-1.5 text-sky-300 transition hover:border-sky-400 hover:bg-sky-500/15 sm:rounded-lg sm:p-2"
+                      >
+                        <LineChartIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

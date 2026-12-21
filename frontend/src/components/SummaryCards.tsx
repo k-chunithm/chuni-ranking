@@ -17,56 +17,76 @@ export function SummaryCards({ summary }: { summary: UserDashboardResponse['summ
       : '0.0';
 
   return (
-    <section aria-label="ランキング集計サマリー" className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-2xl border border-sky-500/30 bg-gradient-to-br from-sky-500/15 to-slate-900 p-4">
-          <div className="text-xs font-bold uppercase tracking-wider text-sky-300">
+    <section aria-label="ランキング集計サマリー" className="space-y-3 sm:space-y-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
+        <div className="min-w-0 rounded-2xl border border-sky-500/30 bg-gradient-to-br from-sky-500/15 to-slate-900 p-3.5 sm:p-4">
+          <div className="truncate text-[11px] font-bold uppercase tracking-wider text-sky-300 sm:text-xs">
             TOP 100 ランクイン総数
           </div>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-3xl font-black text-white">{summary.rankedInCount}</span>
-            <span className="text-sm font-semibold text-slate-400">/ {summary.totalCharts} 譜面</span>
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+            <span className="text-2xl font-black text-white sm:text-3xl">
+              {summary.rankedInCount}
+            </span>
+            <span className="whitespace-nowrap text-xs font-semibold text-slate-400 sm:text-sm">
+              / {summary.totalCharts} 譜面
+            </span>
           </div>
-          <div className="mt-1 text-xs text-sky-200/80">対象全体の {rankRate}%</div>
+          <div className="mt-1 text-[11px] text-sky-200/80 sm:text-xs">
+            対象全体の {rankRate}%
+          </div>
         </div>
 
-        <div className="rounded-2xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 to-slate-900 p-4">
-          <div className="text-xs font-bold uppercase tracking-wider text-amber-300">
+        <div className="min-w-0 rounded-2xl border border-amber-500/30 bg-gradient-to-br from-amber-500/10 to-slate-900 p-3.5 sm:p-4">
+          <div className="truncate text-[11px] font-bold uppercase tracking-wider text-amber-300 sm:text-xs">
             1位 / TOP 10
           </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-3xl font-black text-amber-300">{summary.top1Count}</span>
-            <span className="text-xs text-slate-400">1位</span>
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-1 gap-y-0.5 sm:gap-x-1.5">
+            <span className="whitespace-nowrap">
+              <span className="text-2xl font-black text-amber-300 sm:text-3xl">
+                {summary.top1Count}
+              </span>
+              <span className="ml-0.5 text-[11px] text-slate-400 sm:text-xs">1位</span>
+            </span>
             <span className="text-slate-600">/</span>
-            <span className="text-2xl font-bold text-white">{summary.top10Count}</span>
-            <span className="text-xs text-slate-400">TOP10</span>
+            <span className="whitespace-nowrap">
+              <span className="text-xl font-bold text-white sm:text-2xl">
+                {summary.top10Count}
+              </span>
+              <span className="ml-0.5 text-[11px] text-slate-400 sm:text-xs">TOP10</span>
+            </span>
           </div>
-          <div className="mt-1 text-xs text-slate-400">
-            TOP30: {summary.top30Count} ・ TOP50: {summary.top50Count}
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-400 sm:text-xs">
+            <span className="whitespace-nowrap">TOP30: {summary.top30Count}</span>
+            <span className="hidden sm:inline">・</span>
+            <span className="whitespace-nowrap">TOP50: {summary.top50Count}</span>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+        <div className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 sm:p-4">
+          <div className="truncate text-[11px] font-bold uppercase tracking-wider text-slate-400 sm:text-xs">
             ランクイン平均順位
           </div>
-          <div className="mt-1 text-3xl font-black text-white">
+          <div className="mt-1 text-2xl font-black text-white sm:text-3xl">
             {summary.avgRank !== null ? `${summary.avgRank.toFixed(1)}位` : '--'}
           </div>
-          <div className="mt-1 text-xs text-slate-400">
+          <div className="mt-1 text-[11px] text-slate-400 sm:text-xs">
             最高順位: {summary.bestRank !== null ? `${summary.bestRank}位` : '--'}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+        <div className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 sm:p-4">
+          <div className="truncate text-[11px] font-bold uppercase tracking-wider text-slate-400 sm:text-xs">
             プレイ済み対象譜面
           </div>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-3xl font-black text-white">{summary.playedCharts}</span>
-            <span className="text-sm text-slate-400">/ {summary.totalCharts}</span>
+          <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+            <span className="text-2xl font-black text-white sm:text-3xl">
+              {summary.playedCharts}
+            </span>
+            <span className="whitespace-nowrap text-xs text-slate-400 sm:text-sm">
+              / {summary.totalCharts}
+            </span>
           </div>
-          <div className="mt-1 text-xs text-slate-400">
+          <div className="mt-1 text-[11px] text-slate-400 sm:text-xs">
             圏外プレイ済: {Math.max(0, summary.playedCharts - summary.rankedInCount)} 譜面
           </div>
         </div>
@@ -74,7 +94,7 @@ export function SummaryCards({ summary }: { summary: UserDashboardResponse['summ
 
       {/* レベル別内訳（ゲージバー: 1位=虹色 / TOP10=プラチナ色 / 11〜100位=各Lvデフォルト色） */}
       {summary.levels.length > 0 && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
           {summary.levels.map((lv) => {
             const total = lv.totalCharts;
             const top1Count = Math.min(lv.top1Count, total);
@@ -104,20 +124,20 @@ export function SummaryCards({ summary }: { summary: UserDashboardResponse['summ
             return (
               <div
                 key={lv.levelLabel}
-                className={`rounded-2xl border bg-gradient-to-br to-slate-900/95 p-4 ${accent}`}
+                className={`rounded-2xl border bg-gradient-to-br to-slate-900/95 p-3.5 sm:p-4 ${accent}`}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-black text-white">LEVEL {lv.levelLabel}</span>
                   <span className="text-xs font-semibold text-slate-300">
                     平均 {lv.avgRank !== null ? `${lv.avgRank.toFixed(1)}位` : '--'}
                   </span>
                 </div>
-                <div className="mt-2 flex items-baseline justify-between">
-                  <div>
+                <div className="mt-2 flex items-baseline justify-between gap-2">
+                  <div className="whitespace-nowrap">
                     <span className="text-2xl font-black text-white">{lv.rankedInCount}</span>
                     <span className="ml-1 text-xs text-slate-400">/ {lv.totalCharts} 譜面</span>
                   </div>
-                  <span className="text-xs font-bold text-slate-300">
+                  <span className="whitespace-nowrap text-xs font-bold text-slate-300">
                     1位:{lv.top1Count} / TOP10:{lv.top10Count}
                   </span>
                 </div>
