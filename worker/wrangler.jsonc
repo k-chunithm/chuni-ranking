@@ -27,8 +27,8 @@
     ]
   },
   "vars": {
-    "FRONTEND_URL": "https://chuni-ranking.pages.dev",
-    "ALLOWED_ORIGINS": "https://chuni-ranking.pages.dev, https://*.chuni-ranking.pages.dev, http://localhost:5173",
+    "FRONTEND_URL": "https://chuni-rank-tracker.pages.dev",
+    "ALLOWED_ORIGINS": "https://chuni-rank-tracker.pages.dev, https://*.chuni-rank-tracker.pages.dev, http://localhost:5173",
     "FALLBACK_JACKET_BASE_URL": "https://chunirec-proxy.k-chunithm.workers.dev/jacket",
     "ADMIN_USERS": "k_chunithm"
   }

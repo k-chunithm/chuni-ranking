@@ -85,7 +85,7 @@ npm run build
    ```
 
 3. **Worker シークレット（JWT署名鍵）とオリジン設定**
-   `worker/wrangler.jsonc` の `FRONTEND_URL` / `ALLOWED_ORIGINS` を Cloudflare Pages のURL（例: `https://chuni-ranking.pages.dev`）に更新し、シークレットを登録してデプロイします。
+   `worker/wrangler.jsonc` の `FRONTEND_URL` / `ALLOWED_ORIGINS` を Cloudflare Pages のURL（例: `https://chuni-rank-tracker.pages.dev`）に更新し、シークレットを登録してデプロイします。
    ```bash
    cd worker
    npx wrangler secret put JWT_SECRET
