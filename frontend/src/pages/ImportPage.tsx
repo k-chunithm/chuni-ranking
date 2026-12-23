@@ -8,12 +8,14 @@ import {
   CheckCircle2,
   Loader2,
   LogIn,
+  Share2,
   Sparkles,
   TrendingUp,
   UserPlus,
 } from 'lucide-react';
 import { api, ApiError, getJacketUrl } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { ImportShareDialog } from '../components/ImportShareDialog';
 import type { CommitImportResponse, DiffItem, StagingPreviewResponse } from '../lib/types';
 
 const COMMIT_CACHE_PREFIX = 'chuni_import_commit_';
@@ -68,6 +70,9 @@ function DiffSection({
                 <div className="truncate font-bold text-white">{item.title}</div>
                 <div className="text-xs text-slate-400">
                   {item.difficulty} / Lv.{item.levelLabel}
+                  {item.constValue !== null && item.constValue !== undefined
+                    ? ` (${item.constValue.toFixed(1)})`
+                    : ''}
                 </div>
               </div>
             </div>
@@ -116,6 +121,7 @@ export function ImportPage() {
     readCachedCommit(token)
   );
   const [needsForceConfirm, setNeedsForceConfirm] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const autoCommittedKeyRef = useRef<string | null>(null);
@@ -295,6 +301,14 @@ export function ImportPage() {
           </div>
 
           <div className="mt-6 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-slate-950 px-5 py-3 text-sm font-black text-white ring-1 ring-sky-400/60 shadow-lg shadow-sky-500/15 transition hover:bg-slate-900 hover:ring-sky-300"
+            >
+              <Share2 className="h-4 w-4 text-sky-400" aria-hidden="true" />
+              <span>画像化してXで共有</span>
+            </button>
             <Link
               to="/mypage"
               className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-5 py-3 text-sm font-black text-slate-950 transition hover:bg-sky-400"
@@ -310,6 +324,13 @@ export function ImportPage() {
             </Link>
           </div>
         </div>
+
+        <ImportShareDialog
+          open={shareOpen}
+          commitResult={commitResult}
+          user={user}
+          onClose={() => setShareOpen(false)}
+        />
 
         {!hasAnyDiff ? (
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-8 text-center text-sm text-slate-300">

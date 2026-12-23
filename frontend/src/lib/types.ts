@@ -179,6 +179,7 @@ export interface DiffItem {
   title: string;
   difficulty: Difficulty;
   levelLabel: LevelLabel;
+  constValue?: number | null;
   imageId: string | null;
   prevRank: number | null;
   currentRank: number | null;
@@ -194,11 +195,22 @@ export interface CommitImportResponse {
   sessionId: string;
   executedAt: string;
   isFirstImport: boolean;
+  targetLevels?: LevelLabel[];
+  player?: {
+    username: string;
+    displayName: string;
+    chuniPlayerName: string | null;
+    chuniRating: number | null;
+    chuniHonorText: string | null;
+  };
   summary: {
     fetchedChartCount: number;
     skippedTop1Count?: number;
     rankedInTotal: number;
     rankedInDiff: number;
+    top1Total?: number;
+    top10Total?: number;
+    avgRank?: number | null;
     newInCount: number;
     rankUpCount: number;
     rankDownCount: number;

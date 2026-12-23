@@ -285,6 +285,7 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     expect(commit2.status).toBe(200);
     const commit2Data = (await commit2.json()) as {
       sessionId: string;
+      player: { chuniPlayerName: string | null; chuniRating: number | null };
       summary: {
         rankedInTotal: number;
         newInCount: number;
@@ -292,12 +293,18 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
         droppedOutCount: number;
         pbUpdatedCount: number;
       };
+      diffs: {
+        rankUp: Array<{ title: string; imageId: string | null }>;
+      };
     };
     expect(commit2Data.summary.rankedInTotal).toBe(2);
     expect(commit2Data.summary.newInCount).toBe(1);
     expect(commit2Data.summary.rankUpCount).toBe(1);
     expect(commit2Data.summary.droppedOutCount).toBe(1);
     expect(commit2Data.summary.pbUpdatedCount).toBe(2);
+    expect(commit2Data.player.chuniPlayerName).toBe('けー');
+    // 2回目ペイロードに imageId が無くても DB の songs.image_id が更新差分レスポンスに補完されること
+    expect(commit2Data.diffs.rankUp[0].imageId).toBe('a83a089481cb3703');
 
     // 4. 最新レコード一覧と全体・レベル別推移グラフデータ検証
     const dashRes = await req('/api/v1/users/kei_chuni');

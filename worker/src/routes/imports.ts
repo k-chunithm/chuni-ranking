@@ -388,14 +388,34 @@ importRoutes.post('/commit', async (c) => {
   await runChunkedBatch(c.env.DB, chartUpserts);
   await ensureChartConstantsSynced(c.env);
 
-  // 2. charts の ID マップ取得
+  // 2. charts と songs のメタ情報マップ取得（ジャケット画像ID・定数の補完用）
   const chartRows = await c.env.DB.prepare(
-    'SELECT id, song_idx, difficulty, level_label FROM charts WHERE is_target = 1'
-  ).all<{ id: number; song_idx: number; difficulty: string; level_label: string }>();
+    `SELECT c.id, c.song_idx, c.difficulty, c.level_label, c.const_value, s.image_id
+     FROM charts c
+     JOIN songs s ON s.idx = c.song_idx
+     WHERE c.is_target = 1`
+  ).all<{
+    id: number;
+    song_idx: number;
+    difficulty: string;
+    level_label: string;
+    const_value: number | null;
+    image_id: string | null;
+  }>();
 
   const chartIdMap = new Map<string, number>();
+  const chartMetaMap = new Map<
+    string,
+    { id: number; constValue: number | null; imageId: string | null }
+  >();
   for (const cr of chartRows.results || []) {
-    chartIdMap.set(`${cr.song_idx}:${cr.difficulty}`, cr.id);
+    const key = `${cr.song_idx}:${cr.difficulty}`;
+    chartIdMap.set(key, cr.id);
+    chartMetaMap.set(key, {
+      id: cr.id,
+      constValue: cr.const_value ?? null,
+      imageId: cr.image_id ?? null,
+    });
   }
 
   // 3. 既存の最新レコード取得 (差分算出および理論値1位スキップ分の引き継ぎ用)
@@ -439,6 +459,7 @@ importRoutes.post('/commit', async (c) => {
     title: string;
     difficulty: string;
     levelLabel: string;
+    constValue: number | null;
     imageId: string | null;
     prevRank: number | null;
     currentRank: number | null;
@@ -553,13 +574,15 @@ importRoutes.post('/commit', async (c) => {
           : effectiveRank
         : (prev?.best_ever_rank ?? null);
 
+    const chartMeta = chartMetaMap.get(`${rec.idx}:${rec.difficulty}`);
     const diffItem: DiffItem = {
       chartId,
       idx: rec.idx,
       title: rec.title,
       difficulty: rec.difficulty,
       levelLabel: rec.levelLabel,
-      imageId: rec.imageId ?? null,
+      constValue: chartMeta?.constValue ?? null,
+      imageId: rec.imageId ?? chartMeta?.imageId ?? null,
       prevRank,
       currentRank: effectiveRank,
       rankDiff,
@@ -721,10 +744,21 @@ importRoutes.post('/commit', async (c) => {
   await recalculateUserCachedStats(c.env.DB, authUser);
 
   const updatedUser = await c.env.DB.prepare(
-    'SELECT ranked_in_total, avg_rank FROM users WHERE username = ?'
+    `SELECT display_name, chuni_player_name, chuni_rating, chuni_honor_text,
+            ranked_in_total, top1_total, top10_total, avg_rank
+     FROM users WHERE username = ?`
   )
     .bind(authUser)
-    .first<{ ranked_in_total: number; avg_rank: number | null }>();
+    .first<{
+      display_name: string;
+      chuni_player_name: string | null;
+      chuni_rating: number | null;
+      chuni_honor_text: string | null;
+      ranked_in_total: number;
+      top1_total: number;
+      top10_total: number;
+      avg_rank: number | null;
+    }>();
 
   const totalRankedDiff = (updatedUser?.ranked_in_total ?? 0) - (userRow.ranked_in_total ?? 0);
   await c.env.DB.prepare(
@@ -743,11 +777,22 @@ importRoutes.post('/commit', async (c) => {
     sessionId,
     executedAt: nowIso,
     isFirstImport: prevMap.size === 0,
+    targetLevels: payload.targetLevels,
+    player: {
+      username: authUser,
+      displayName: updatedUser?.display_name ?? authUser,
+      chuniPlayerName: updatedUser?.chuni_player_name ?? payload.player.playerName,
+      chuniRating: updatedUser?.chuni_rating ?? payload.player.rating ?? null,
+      chuniHonorText: updatedUser?.chuni_honor_text ?? payload.player.honorText ?? null,
+    },
     summary: {
       fetchedChartCount,
       skippedTop1Count,
       rankedInTotal: updatedUser?.ranked_in_total ?? sessionRankedInCount,
       rankedInDiff: prevMap.size > 0 ? totalRankedDiff : 0,
+      top1Total: updatedUser?.top1_total ?? 0,
+      top10Total: updatedUser?.top10_total ?? 0,
+      avgRank: updatedUser?.avg_rank ?? sessionAvgRank,
       newInCount: diffs.newIn.length,
       rankUpCount: diffs.rankUp.length,
       rankDownCount: diffs.rankDown.length,
