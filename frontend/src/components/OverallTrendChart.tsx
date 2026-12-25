@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   CartesianGrid,
+  LabelList,
   Legend,
   Line,
   LineChart,
@@ -12,6 +13,14 @@ import {
 import type { LevelLabel, UserDashboardResponse } from '../lib/types';
 
 type TrendScope = 'ALL' | LevelLabel;
+type ViewMode = 'auto' | 'recent5' | 'all_zoom' | 'full_scale';
+
+interface TrendPoint {
+  label: string;
+  rankedInCount: number;
+  avgRank: number | null;
+  targetScope: string;
+}
 
 function formatShortDate(iso: string): string {
   const d = new Date(iso);
@@ -19,6 +28,217 @@ function formatShortDate(iso: string): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(
     d.getMinutes()
   ).padStart(2, '0')}`;
+}
+
+function isFullThreeLevelScope(targetScope: string): boolean {
+  const parts = new Set(
+    targetScope
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+  return parts.has('15') && parts.has('15+') && parts.has('16');
+}
+
+/**
+ * 自動フォーカス範囲の決定:
+ * 1. 「全体」表示時、全Lvを取り込む前に一部Lvのみで試運転した初回履歴（例: Lv.15+のみ37譜面→全Lv 209譜面）が
+ *    先頭にある場合、それを含めると縦軸幅が数十位広がり直近の0.2位単位の上昇が潰れるため、全譜面揃った以降の区間へ自動フォーカスする。
+ * 2. さらに履歴が蓄積し初期の順位と直近の順位が大きく離れている場合も、直近の推移（小数点単位の上昇）が見やすい区間へ自動調整する。
+ */
+function selectAutoFocusedPoints(points: TrendPoint[], scope: TrendScope): {
+  sliced: TrendPoint[];
+  trimmedCount: number;
+} {
+  if (points.length <= 2) {
+    return { sliced: points, trimmedCount: 0 };
+  }
+
+  let startIdx = 0;
+
+  // 1. 全体タブで先頭に「一部Lvのみ取り込み（現在のランクイン数の60%未満）」の初期データがある場合は除外
+  if (scope === 'ALL') {
+    const latestCount = points[points.length - 1].rankedInCount;
+    if (latestCount > 0) {
+      let idx = 0;
+      while (
+        idx < points.length - 2 &&
+        !isFullThreeLevelScope(points[idx].targetScope) &&
+        points[idx].rankedInCount < latestCount * 0.6
+      ) {
+        idx++;
+      }
+      startIdx = idx;
+    }
+  }
+
+  // 2. 直近3回を基準に過去方向へ遡り、直近の変動幅に対して急激な段差（4倍超かつ2.5位超の乖離）がある古い履歴の手前でズーム区間を区切る
+  const candidate = points.slice(startIdx);
+  if (candidate.length >= 4) {
+    const tail3Ranks = candidate
+      .slice(-3)
+      .map((p) => p.avgRank)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+
+    if (tail3Ranks.length >= 2) {
+      let curMin = Math.min(...tail3Ranks);
+      let curMax = Math.max(...tail3Ranks);
+      const baseSpread = Math.max(0.2, curMax - curMin);
+      let cutOffset = 0;
+
+      for (let i = candidate.length - 4; i >= 0; i--) {
+        const r = candidate[i].avgRank;
+        if (r === null || !Number.isFinite(r)) continue;
+        const nextMin = Math.min(curMin, r);
+        const nextMax = Math.max(curMax, r);
+        const nextSpread = nextMax - nextMin;
+        const curSpread = curMax - curMin;
+
+        if (nextSpread > baseSpread * 4 && nextSpread - curSpread > 2.5) {
+          cutOffset = i + 1;
+          break;
+        }
+        curMin = nextMin;
+        curMax = nextMax;
+      }
+
+      startIdx += cutOffset;
+    }
+  }
+
+  return {
+    sliced: points.slice(startIdx),
+    trimmedCount: startIdx,
+  };
+}
+
+/**
+ * 平均順位（右Y軸・上が高順位）の動的目盛り計算
+ * 21.18位 → 20.93位 のような 0.1〜0.3位単位の上昇もはっきり視認できるようデータ幅に合わせて目盛りを生成する
+ */
+function computeRankAxis(values: number[], forceFullScale: boolean): {
+  domain: [number, number];
+  ticks: number[];
+  decimals: number;
+} {
+  if (forceFullScale || values.length === 0) {
+    return {
+      domain: [1, 100],
+      ticks: [1, 25, 50, 75, 100],
+      decimals: 0,
+    };
+  }
+
+  const rawMin = Math.min(...values);
+  const rawMax = Math.max(...values);
+  const rawSpan = Math.max(0, rawMax - rawMin);
+
+  const niceSteps = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 25];
+  const minTargetSpan = Math.max(rawSpan * 1.4, 0.4);
+  const step = niceSteps.find((s) => s * 6 >= minTargetSpan) ?? 25;
+
+  const pad = Math.max(rawSpan * 0.2, step * 0.85);
+  let axisMin = Math.max(
+    1,
+    Math.floor(Math.round(((rawMin - pad) / step) * 1e6) / 1e6) * step
+  );
+  let axisMax = Math.min(
+    100,
+    Math.ceil(Math.round(((rawMax + pad) / step) * 1e6) / 1e6) * step
+  );
+
+  if (axisMax - axisMin < step * 3) {
+    axisMax = Math.min(100, axisMin + step * 4);
+    if (axisMax - axisMin < step * 3) {
+      axisMin = Math.max(1, axisMax - step * 4);
+    }
+  }
+
+  axisMin = Number(axisMin.toFixed(2));
+  axisMax = Number(axisMax.toFixed(2));
+
+  const ticks: number[] = [];
+  const count = Math.round((axisMax - axisMin) / step);
+  for (let i = 0; i <= count; i++) {
+    const val = Number((axisMin + i * step).toFixed(2));
+    if (val >= axisMin - 1e-6 && val <= axisMax + 1e-6) {
+      ticks.push(val);
+    }
+  }
+
+  const decimals =
+    Math.round(step * 100) % 10 !== 0 ? 2 : step < 1 ? 1 : 0;
+
+  return {
+    domain: [axisMin, axisMax],
+    ticks,
+    decimals,
+  };
+}
+
+/**
+ * TOP100ランクイン数（左Y軸・整数）の動的目盛り計算
+ */
+function computeCountAxis(
+  values: number[],
+  totalCharts: number | null,
+  forceFullScale: boolean
+): {
+  domain: [number, number];
+  ticks?: number[];
+} {
+  if (forceFullScale) {
+    const top = totalCharts !== null && totalCharts > 0 ? totalCharts : Math.max(10, ...values);
+    return { domain: [0, top] };
+  }
+
+  if (values.length === 0) {
+    return { domain: [0, totalCharts ?? 10] };
+  }
+
+  const rawMin = Math.min(...values);
+  const rawMax = Math.max(...values);
+  const rawSpan = Math.max(0, rawMax - rawMin);
+
+  const intSteps = [1, 2, 5, 10, 20, 25, 50, 100];
+  const minTargetSpan = Math.max(rawSpan * 1.4, 4);
+  const step = intSteps.find((s) => s * 6 >= minTargetSpan) ?? 50;
+
+  const pad = Math.max(Math.ceil(rawSpan * 0.2), step);
+  let axisMin = Math.max(0, Math.floor((rawMin - pad) / step) * step);
+  let axisMax = Math.ceil((rawMax + pad) / step) * step;
+
+  if (totalCharts !== null && totalCharts > 0) {
+    axisMax = Math.min(totalCharts, axisMax);
+  }
+
+  if (axisMax - axisMin < step * 3) {
+    const desiredMax = axisMin + step * 4;
+    axisMax =
+      totalCharts !== null && totalCharts > 0
+        ? Math.min(totalCharts, desiredMax)
+        : desiredMax;
+    if (axisMax - axisMin < step * 3) {
+      axisMin = Math.max(0, axisMax - step * 4);
+    }
+  }
+
+  if (axisMax <= axisMin) {
+    axisMax = axisMin + 4;
+  }
+
+  const ticks: number[] = [];
+  for (let v = axisMin; v <= axisMax; v += step) {
+    ticks.push(v);
+  }
+  if (ticks[ticks.length - 1] !== axisMax) {
+    ticks.push(axisMax);
+  }
+
+  return {
+    domain: [axisMin, axisMax],
+    ticks,
+  };
 }
 
 export function OverallTrendChart({
@@ -29,13 +249,15 @@ export function OverallTrendChart({
   summary?: UserDashboardResponse['summary'];
 }) {
   const [selectedScope, setSelectedScope] = useState<TrendScope>('ALL');
+  const [viewMode, setViewMode] = useState<ViewMode>('auto');
 
-  const data = useMemo(() => {
+  const allScopeData = useMemo<TrendPoint[]>(() => {
     if (selectedScope === 'ALL') {
       return trend.map((t) => ({
         label: formatShortDate(t.executedAt),
         rankedInCount: t.rankedInCount,
         avgRank: t.avgRank,
+        targetScope: t.targetScope,
       }));
     }
 
@@ -44,7 +266,6 @@ export function OverallTrendChart({
         if (t.byLevel && selectedScope in t.byLevel) {
           return t.byLevel[selectedScope] !== null && t.byLevel[selectedScope] !== undefined;
         }
-        // 旧APIレスポンス互換フォールバック
         return t.targetScope
           .split(',')
           .map((s) => s.trim())
@@ -56,9 +277,28 @@ export function OverallTrendChart({
           label: formatShortDate(t.executedAt),
           rankedInCount: lvStat ? lvStat.rankedInCount : 0,
           avgRank: lvStat ? lvStat.avgRank : null,
+          targetScope: t.targetScope,
         };
       });
   }, [trend, selectedScope]);
+
+  const { visibleData, trimmedCount } = useMemo(() => {
+    if (viewMode === 'auto') {
+      const { sliced, trimmedCount: trimmed } = selectAutoFocusedPoints(
+        allScopeData,
+        selectedScope
+      );
+      return { visibleData: sliced, trimmedCount: trimmed };
+    }
+    if (viewMode === 'recent5') {
+      const sliced = allScopeData.slice(-5);
+      return {
+        visibleData: sliced,
+        trimmedCount: Math.max(0, allScopeData.length - sliced.length),
+      };
+    }
+    return { visibleData: allScopeData, trimmedCount: 0 };
+  }, [allScopeData, selectedScope, viewMode]);
 
   const scopeMeta = useMemo(() => {
     if (selectedScope === 'ALL') {
@@ -78,6 +318,32 @@ export function OverallTrendChart({
     };
   }, [selectedScope, summary]);
 
+  const rankAxis = useMemo(() => {
+    const validRanks = visibleData
+      .map((d) => d.avgRank)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+    return computeRankAxis(validRanks, viewMode === 'full_scale');
+  }, [visibleData, viewMode]);
+
+  const countAxis = useMemo(() => {
+    const counts = visibleData.map((d) => d.rankedInCount);
+    return computeCountAxis(counts, scopeMeta.totalCharts, viewMode === 'full_scale');
+  }, [visibleData, scopeMeta.totalCharts, viewMode]);
+
+  const latestRankStats = useMemo(() => {
+    const valid = visibleData
+      .map((d) => d.avgRank)
+      .filter((v): v is number => v !== null && Number.isFinite(v));
+    if (valid.length === 0) return null;
+    const latest = valid[valid.length - 1];
+    const prev = valid.length >= 2 ? valid[valid.length - 2] : null;
+    const first = valid[0];
+    // 平均順位は数値が小さくなるほど上昇 (+表示)
+    const diffFromPrev = prev !== null ? Number((prev - latest).toFixed(2)) : null;
+    const diffFromFirst = valid.length >= 2 ? Number((first - latest).toFixed(2)) : null;
+    return { latest, prev, diffFromPrev, diffFromFirst };
+  }, [visibleData]);
+
   if (trend.length === 0) {
     return null;
   }
@@ -89,56 +355,141 @@ export function OverallTrendChart({
     { value: '15', label: 'Lv.15', activeClass: 'bg-indigo-500 text-white' },
   ];
 
+  const modeOptions: Array<{ value: ViewMode; label: string; show: boolean }> = [
+    { value: 'auto', label: '変動ズーム', show: true },
+    { value: 'recent5', label: '直近5回', show: allScopeData.length > 5 },
+    {
+      value: 'all_zoom',
+      label: '全期間',
+      show: trimmedCount > 0 || viewMode === 'all_zoom' || allScopeData.length > 5,
+    },
+    { value: 'full_scale', label: '1〜100全体', show: true },
+  ];
+
+  const showPointRankLabels = visibleData.length >= 2 && visibleData.length <= 8;
+
   return (
     <section
       aria-label="ランクイン数・平均順位推移"
-      className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5"
+      className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5"
     >
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="mb-3.5 flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
           <h2 className="text-base font-bold text-white">{scopeMeta.title}</h2>
-          <p className="mt-0.5 text-xs text-slate-400">
-            全 {data.length} 回の記録
-            {scopeMeta.totalCharts !== null ? `（対象 ${scopeMeta.totalCharts} 譜面）` : ''}
-            {data.length === 1 ? ' ・ 次回更新時から推移ラインが描画されます' : ''}
+          <p className="text-xs text-slate-400">
+            全 {allScopeData.length} 回の記録
+            {trimmedCount > 0 ? `（直近 ${visibleData.length} 回にズーム中）` : ''}
+            {scopeMeta.totalCharts !== null ? ` ・ 対象 ${scopeMeta.totalCharts} 譜面` : ''}
+            {allScopeData.length === 1 ? ' ・ 次回更新時から推移ラインが描画されます' : ''}
           </p>
+          {latestRankStats && (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-xs">
+              <span className="text-slate-300">
+                現在の平均順位:{' '}
+                <b className="font-mono text-amber-300">
+                  {latestRankStats.latest.toFixed(2)}位
+                </b>
+              </span>
+              {latestRankStats.diffFromPrev !== null && (
+                <span
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                    latestRankStats.diffFromPrev > 0
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : latestRankStats.diffFromPrev < 0
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  前回比{' '}
+                  {latestRankStats.diffFromPrev > 0
+                    ? `▲${latestRankStats.diffFromPrev.toFixed(2)}位 UP`
+                    : latestRankStats.diffFromPrev < 0
+                      ? `▼${Math.abs(latestRankStats.diffFromPrev).toFixed(2)}位`
+                      : '±0.00'}
+                </span>
+              )}
+              {latestRankStats.diffFromFirst !== null &&
+                visibleData.length >= 3 &&
+                latestRankStats.diffFromFirst !== latestRankStats.diffFromPrev && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    （期間計{' '}
+                    {latestRankStats.diffFromFirst > 0
+                      ? `+${latestRankStats.diffFromFirst.toFixed(2)}位 上昇`
+                      : latestRankStats.diffFromFirst < 0
+                        ? `${latestRankStats.diffFromFirst.toFixed(2)}位`
+                        : '±0.00'}
+                    ）
+                  </span>
+                )}
+            </div>
+          )}
         </div>
 
-        <div
-          role="tablist"
-          aria-label="推移グラフの対象レベル切替"
-          className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950/80 p-1"
-        >
-          {tabOptions.map((tab) => {
-            const isActive = selectedScope === tab.value;
-            return (
-              <button
-                key={tab.value}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setSelectedScope(tab.value)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
-                  isActive
-                    ? tab.activeClass
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 目盛り・期間ズーム切替 */}
+          <div
+            role="group"
+            aria-label="グラフ目盛り切替"
+            className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/80 p-1"
+          >
+            {modeOptions
+              .filter((m) => m.show)
+              .map((m) => {
+                const active = viewMode === m.value;
+                return (
+                  <button
+                    key={m.value}
+                    type="button"
+                    onClick={() => setViewMode(m.value)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      active
+                        ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/40'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+          </div>
+
+          {/* 対象レベル切替 */}
+          <div
+            role="tablist"
+            aria-label="推移グラフの対象レベル切替"
+            className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/80 p-1"
+          >
+            {tabOptions.map((tab) => {
+              const isActive = selectedScope === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setSelectedScope(tab.value)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-black transition sm:px-3 sm:py-1.5 ${
+                    isActive
+                      ? tab.activeClass
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {data.length === 0 ? (
-        <div className="flex h-60 items-center justify-center rounded-xl border border-slate-800/80 bg-slate-950/40 text-xs text-slate-400">
+      {visibleData.length === 0 ? (
+        <div className="flex h-64 items-center justify-center rounded-xl border border-slate-800/80 bg-slate-950/40 text-xs text-slate-400">
           このレベルのブックマークレット取得履歴はまだありません。
         </div>
       ) : (
-        <div className="h-60 w-full">
+        <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={data} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+            <LineChart data={visibleData} margin={{ top: 20, right: 12, left: 0, bottom: 4 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
               <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} />
               <YAxis
@@ -146,21 +497,20 @@ export function OverallTrendChart({
                 stroke={scopeMeta.lineColor}
                 fontSize={11}
                 allowDecimals={false}
-                domain={
-                  scopeMeta.totalCharts !== null && scopeMeta.totalCharts > 0
-                    ? [0, scopeMeta.totalCharts]
-                    : [0, 'auto']
-                }
+                domain={countAxis.domain}
+                ticks={countAxis.ticks}
                 width={40}
               />
               <YAxis
                 yAxisId="rank"
                 orientation="right"
                 reversed
-                domain={[1, 100]}
+                domain={rankAxis.domain}
+                ticks={rankAxis.ticks}
+                tickFormatter={(v: number) => `${v.toFixed(rankAxis.decimals)}位`}
                 stroke="#fbbf24"
                 fontSize={11}
-                width={40}
+                width={52}
               />
               <Tooltip
                 contentStyle={{
@@ -196,11 +546,29 @@ export function OverallTrendChart({
                 dataKey="avgRank"
                 name="平均順位 (右軸・上が高順位)"
                 stroke="#fbbf24"
-                strokeWidth={2}
+                strokeWidth={2.5}
                 strokeDasharray="4 2"
                 connectNulls
-                dot={{ r: 3.5 }}
-              />
+                dot={{ r: 4, fill: '#fbbf24' }}
+                activeDot={{ r: 6 }}
+              >
+                {showPointRankLabels && (
+                  <LabelList
+                    dataKey="avgRank"
+                    position="top"
+                    offset={8}
+                    formatter={(val: unknown) =>
+                      typeof val === 'number' ? `${val.toFixed(2)}` : ''
+                    }
+                    style={{
+                      fill: '#fde68a',
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    }}
+                  />
+                )}
+              </Line>
             </LineChart>
           </ResponsiveContainer>
         </div>

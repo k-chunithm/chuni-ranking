@@ -33,6 +33,45 @@ function formatShortDate(iso: string): string {
   ).padStart(2, '0')}`;
 }
 
+function computeSingleChartRankAxis(ranks: Array<number | null>): {
+  domain: [number, number];
+  ticks: number[];
+} {
+  const valid = ranks.filter((r): r is number => r !== null && Number.isFinite(r));
+  if (valid.length === 0) {
+    return { domain: [1, 100], ticks: [1, 25, 50, 75, 100] };
+  }
+  const rawMin = Math.min(...valid);
+  const rawMax = Math.max(...valid);
+  const rawSpan = Math.max(0, rawMax - rawMin);
+
+  const steps = [1, 2, 5, 10, 20, 25];
+  const minTargetSpan = Math.max(rawSpan * 1.4, 4);
+  const step = steps.find((s) => s * 6 >= minTargetSpan) ?? 25;
+
+  const pad = Math.max(Math.ceil(rawSpan * 0.2), step);
+  let axisMin = Math.max(1, Math.floor((rawMin - pad) / step) * step);
+  if (axisMin < 1) axisMin = 1;
+  let axisMax = Math.min(100, Math.ceil((rawMax + pad) / step) * step);
+
+  if (axisMax - axisMin < step * 3) {
+    axisMax = Math.min(100, axisMin + step * 4);
+    if (axisMax - axisMin < step * 3) {
+      axisMin = Math.max(1, axisMax - step * 4);
+    }
+  }
+
+  const ticks: number[] = [];
+  for (let v = axisMin; v <= axisMax; v += step) {
+    ticks.push(v);
+  }
+  if (ticks[ticks.length - 1] !== axisMax) {
+    ticks.push(axisMax);
+  }
+
+  return { domain: [axisMin, axisMax], ticks };
+}
+
 export function ChartHistoryDialog({
   username,
   selectedChart,
@@ -135,6 +174,8 @@ export function ChartHistoryDialog({
       border100Score: h.border100Score,
     })) || [];
 
+  const singleRankAxis = computeSingleChartRankAxis(chartPoints.map((p) => p.rank));
+
   return (
     <dialog
       ref={dialogRef}
@@ -195,23 +236,25 @@ export function ChartHistoryDialog({
             </div>
           ) : (
             <div className="mt-5 space-y-6">
-              {/* 全国順位推移グラフ (反転Y軸: 1位が最上部) */}
+              {/* 全国順位推移グラフ (反転Y軸: 1位が最上部・順位幅に合わせて自動ズーム) */}
               <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
                 <h2 className="mb-3 text-sm font-bold text-sky-300">
-                  全国ランキング順位の推移（上が高順位・1位〜100位）
+                  全国ランキング順位の推移（上が高順位・変動幅に自動ズーム）
                 </h2>
                 <div className="h-56 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={chartPoints} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+                    <LineChart data={chartPoints} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                       <XAxis dataKey="dateLabel" stroke="#94a3b8" fontSize={11} />
                       <YAxis
                         reversed
-                        domain={[1, 100]}
+                        domain={singleRankAxis.domain}
+                        ticks={singleRankAxis.ticks}
+                        tickFormatter={(v: number) => `${v}位`}
                         stroke="#38bdf8"
                         fontSize={11}
                         allowDecimals={false}
-                        width={38}
+                        width={44}
                       />
                       <Tooltip
                         contentStyle={{
