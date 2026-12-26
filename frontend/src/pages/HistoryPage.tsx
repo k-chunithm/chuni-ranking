@@ -270,7 +270,7 @@ export function HistoryPage() {
                   <th scope="col" className="px-3 py-2.5 text-right">取得譜面数</th>
                   <th scope="col" className="px-3 py-2.5 text-right">TOP100総数</th>
                   <th scope="col" className="px-3 py-2.5 text-right">順位変動 (↑/↓)</th>
-                  <th scope="col" className="px-3 py-2.5 text-right">平均順位</th>
+                  <th scope="col" className="px-3 py-2.5 text-right">全体平均 (内平均)</th>
                   <th scope="col" className="px-3 py-2.5 text-center">操作</th>
                 </tr>
               </thead>
@@ -300,7 +300,12 @@ export function HistoryPage() {
                       <span className="font-bold text-rose-400">↓{s.rankDownCount}</span>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-slate-300">
-                      {s.avgRank !== null ? `${s.avgRank.toFixed(1)}位` : '--'}
+                      {s.avgRank !== null ? `${s.avgRank.toFixed(2)}位` : '--'}
+                      {s.rankedInAvgRank !== null && s.rankedInAvgRank !== undefined && (
+                        <span className="ml-1 text-xs text-slate-500">
+                          ({s.rankedInAvgRank.toFixed(2)}位)
+                        </span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 text-center">
                       <button

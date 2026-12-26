@@ -63,14 +63,20 @@ export function SummaryCards({ summary }: { summary: UserDashboardResponse['summ
         </div>
 
         <div className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 sm:p-4">
-          <div className="truncate text-[11px] font-bold uppercase tracking-wider text-slate-400 sm:text-xs">
-            ランクイン平均順位
+          <div
+            title="圏外・未プレイ譜面を101位として全対象譜面で算出した平均順位"
+            className="truncate text-[11px] font-bold uppercase tracking-wider text-slate-400 sm:text-xs"
+          >
+            全体平均順位 <span className="text-[10px] font-normal text-slate-500">(圏外101位)</span>
           </div>
           <div className="mt-1 text-2xl font-black text-white sm:text-3xl">
-            {summary.avgRank !== null ? `${summary.avgRank.toFixed(1)}位` : '--'}
+            {summary.avgRank !== null ? `${summary.avgRank.toFixed(2)}位` : '--'}
           </div>
-          <div className="mt-1 text-[11px] text-slate-400 sm:text-xs">
-            最高順位: {summary.bestRank !== null ? `${summary.bestRank}位` : '--'}
+          <div className="mt-1 truncate text-[11px] text-slate-400 sm:text-xs">
+            ランクイン内平均:{' '}
+            {summary.rankedInAvgRank !== null && summary.rankedInAvgRank !== undefined
+              ? `${summary.rankedInAvgRank.toFixed(2)}位`
+              : '--'}
           </div>
         </div>
 
@@ -128,8 +134,18 @@ export function SummaryCards({ summary }: { summary: UserDashboardResponse['summ
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-black text-white">LEVEL {lv.levelLabel}</span>
-                  <span className="text-xs font-semibold text-slate-300">
+                  <span
+                    title="全体平均（圏外101位換算） / カッコ内はランクイン曲のみの平均"
+                    className="truncate text-xs font-semibold text-slate-300"
+                  >
                     平均 {lv.avgRank !== null ? `${lv.avgRank.toFixed(1)}位` : '--'}
+                    {lv.rankedInAvgRank !== null &&
+                    lv.rankedInAvgRank !== undefined &&
+                    lv.rankedInCount < lv.totalCharts ? (
+                      <span className="ml-1 text-[11px] font-normal text-slate-400">
+                        (内{lv.rankedInAvgRank.toFixed(1)}位)
+                      </span>
+                    ) : null}
                   </span>
                 </div>
                 <div className="mt-2 flex items-baseline justify-between gap-2">

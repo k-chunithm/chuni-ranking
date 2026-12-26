@@ -34,8 +34,10 @@ export function ChartListEditorDialog({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const nameInputId = useId();
+  const nameErrorId = useId();
   const searchInputId = useId();
 
   const [name, setName] = useState('');
@@ -47,6 +49,8 @@ export function ChartListEditorDialog({
 
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [chartsError, setChartsError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // ダイアログを開くたびに対象リストの状態を初期化
@@ -59,6 +63,8 @@ export function ChartListEditorDialog({
     setDiffFilter('ALL');
     setOnlySelected(false);
     setConfirmingDelete(false);
+    setNameError(null);
+    setChartsError(null);
     setError(null);
   }, [open, editingList]);
 
@@ -146,6 +152,9 @@ export function ChartListEditorDialog({
       } else {
         next.add(chartId);
       }
+      if (next.size > 0) {
+        setChartsError(null);
+      }
       return next;
     });
   };
@@ -155,6 +164,9 @@ export function ChartListEditorDialog({
       const next = new Set(prev);
       for (const r of filteredRecords) {
         next.add(r.chartId);
+      }
+      if (next.size > 0) {
+        setChartsError(null);
       }
       return next;
     });
@@ -167,8 +179,16 @@ export function ChartListEditorDialog({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed) {
-      setError('リスト名を入力してください');
+    const missingName = !trimmed;
+    const missingCharts = selectedIds.size === 0;
+
+    setNameError(missingName ? 'リスト名を入力してください' : null);
+    setChartsError(missingCharts ? 'リストに入れる曲を1曲以上選択してください' : null);
+
+    if (missingName) {
+      nameInputRef.current?.focus();
+    }
+    if (missingName || missingCharts) {
       return;
     }
 
@@ -211,7 +231,7 @@ export function ChartListEditorDialog({
       {...({ closedby: 'any' } as Record<string, unknown>)}
       className="m-auto w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl"
     >
-      <form onSubmit={handleSubmit} className="flex max-h-[88vh] flex-col">
+      <form onSubmit={handleSubmit} noValidate className="flex max-h-[88vh] flex-col">
         {/* ヘッダー */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex items-center gap-2.5">
@@ -258,15 +278,33 @@ export function ChartListEditorDialog({
               リスト名（必須・40文字以内）
             </label>
             <input
+              ref={nameInputRef}
               id={nameInputId}
+              name="listName"
               type="text"
               required
               maxLength={40}
+              aria-invalid={nameError ? 'true' : 'false'}
+              aria-describedby={nameError ? nameErrorId : undefined}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (nameError && e.target.value.trim()) {
+                  setNameError(null);
+                }
+              }}
               placeholder="例: 全国1位狙い / TOP10目標 / スコア詰め中"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+              className={`w-full rounded-xl border bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none ${
+                nameError
+                  ? 'border-rose-500 focus:border-rose-400'
+                  : 'border-slate-700 focus:border-sky-500'
+              }`}
             />
+            {nameError && (
+              <p id={nameErrorId} role="alert" className="mt-1.5 text-xs font-bold text-rose-400">
+                {nameError}
+              </p>
+            )}
           </div>
 
           {/* 曲検索 & 絞り込みツールバー */}
@@ -356,86 +394,97 @@ export function ChartListEditorDialog({
           </div>
 
           {/* 譜面チェックリスト */}
-          <div className="max-h-[38vh] divide-y divide-slate-800/80 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/60">
-            {filteredRecords.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-400">
-                条件に一致する譜面がありません。
-              </div>
-            ) : (
-              filteredRecords.map((rec) => {
-                const checked = selectedIds.has(rec.chartId);
-                return (
-                  <label
-                    key={rec.chartId}
-                    className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 transition ${
-                      checked ? 'bg-sky-500/10 hover:bg-sky-500/15' : 'hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleChart(rec.chartId)}
-                        className="h-4 w-4 shrink-0 rounded border-slate-600 accent-sky-500"
-                      />
-                      <img
-                        src={getJacketUrl(rec.imageId)}
-                        alt=""
-                        loading="lazy"
-                        width={32}
-                        height={32}
-                        className="h-8 w-8 shrink-0 rounded-md border border-slate-700/80 bg-slate-800 object-cover"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={`inline-block shrink-0 rounded px-1 py-0.5 text-[9px] font-black leading-none ${getDiffBadgeClass(
-                              rec.difficulty
-                            )}`}
-                          >
-                            {rec.difficulty === 'ULTIMA'
-                              ? 'ULT'
-                              : rec.difficulty === 'MASTER'
-                                ? 'MAS'
-                                : 'EXP'}
-                          </span>
-                          <span className="truncate text-xs font-bold text-white sm:text-sm">
-                            {rec.title}
-                          </span>
-                        </div>
-                        <div className="truncate text-[11px] text-slate-400">
-                          Lv.{rec.levelLabel}
-                          {rec.constValue !== null ? ` (${rec.constValue.toFixed(1)})` : ''}
-                          {rec.artist ? ` ・ ${rec.artist}` : ''}
+          <div>
+            <div
+              className={`max-h-[38vh] divide-y divide-slate-800/80 overflow-y-auto rounded-xl border bg-slate-950/60 ${
+                chartsError ? 'border-rose-500' : 'border-slate-800'
+              }`}
+            >
+              {filteredRecords.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  条件に一致する譜面がありません。
+                </div>
+              ) : (
+                filteredRecords.map((rec) => {
+                  const checked = selectedIds.has(rec.chartId);
+                  return (
+                    <label
+                      key={rec.chartId}
+                      className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 transition ${
+                        checked ? 'bg-sky-500/10 hover:bg-sky-500/15' : 'hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleChart(rec.chartId)}
+                          className="h-4 w-4 shrink-0 rounded border-slate-600 accent-sky-500"
+                        />
+                        <img
+                          src={getJacketUrl(rec.imageId)}
+                          alt=""
+                          loading="lazy"
+                          width={32}
+                          height={32}
+                          className="h-8 w-8 shrink-0 rounded-md border border-slate-700/80 bg-slate-800 object-cover"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className={`inline-block shrink-0 rounded px-1 py-0.5 text-[9px] font-black leading-none ${getDiffBadgeClass(
+                                rec.difficulty
+                              )}`}
+                            >
+                              {rec.difficulty === 'ULTIMA'
+                                ? 'ULT'
+                                : rec.difficulty === 'MASTER'
+                                  ? 'MAS'
+                                  : 'EXP'}
+                            </span>
+                            <span className="truncate text-xs font-bold text-white sm:text-sm">
+                              {rec.title}
+                            </span>
+                          </div>
+                          <div className="truncate text-[11px] text-slate-400">
+                            Lv.{rec.levelLabel}
+                            {rec.constValue !== null ? ` (${rec.constValue.toFixed(1)})` : ''}
+                            {rec.artist ? ` ・ ${rec.artist}` : ''}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="shrink-0 text-right">
-                      <div
-                        className={`text-xs font-black ${
-                          rec.currentRank === 1
-                            ? 'text-amber-300'
-                            : rec.currentRank !== null
-                              ? 'text-sky-300'
-                              : 'text-slate-500'
-                        }`}
-                      >
-                        {rec.currentRank !== null
-                          ? `${rec.currentRank}位`
-                          : rec.highScore > 0
-                            ? '圏外'
-                            : '未プレイ'}
-                      </div>
-                      {rec.highScore > 0 && (
-                        <div className="font-mono text-[10px] text-slate-400">
-                          {rec.highScore.toLocaleString('ja-JP')}
+                      <div className="shrink-0 text-right">
+                        <div
+                          className={`text-xs font-black ${
+                            rec.currentRank === 1
+                              ? 'text-amber-300'
+                              : rec.currentRank !== null
+                                ? 'text-sky-300'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {rec.currentRank !== null
+                            ? `${rec.currentRank}位`
+                            : rec.highScore > 0
+                              ? '圏外'
+                              : '未プレイ'}
                         </div>
-                      )}
-                    </div>
-                  </label>
-                );
-              })
+                        {rec.highScore > 0 && (
+                          <div className="font-mono text-[10px] text-slate-400">
+                            {rec.highScore.toLocaleString('ja-JP')}
+                          </div>
+                        )}
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+            {chartsError && (
+              <p role="alert" className="mt-1.5 text-xs font-bold text-rose-400">
+                {chartsError}
+              </p>
             )}
           </div>
         </div>
@@ -494,7 +543,7 @@ export function ChartListEditorDialog({
             </button>
             <button
               type="submit"
-              disabled={saving || !name.trim()}
+              disabled={saving}
               className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-5 py-2 text-xs font-black text-slate-950 transition hover:bg-sky-400 disabled:opacity-50 sm:text-sm"
             >
               <Check className="h-4 w-4" aria-hidden="true" />

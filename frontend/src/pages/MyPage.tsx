@@ -235,7 +235,12 @@ export function MyPage() {
           )}
 
           <SummaryCards summary={dashboard.summary} />
-          <OverallTrendChart trend={dashboard.trend} summary={dashboard.summary} />
+          <OverallTrendChart
+            trend={dashboard.trend}
+            summary={dashboard.summary}
+            customLists={chartLists}
+            activeListId={selectedListId}
+          />
           <RankingTable
             records={records}
             onSelectChart={setSelectedChart}

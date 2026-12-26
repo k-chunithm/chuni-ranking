@@ -27,6 +27,7 @@ export interface PublicUserListItem {
   top10Total: number | null;
   top1Total: number | null;
   avgRank: number | null;
+  rankedInAvgRank?: number | null;
   lastImportedAt: string | null;
 }
 
@@ -42,6 +43,7 @@ export interface LevelSummaryItem {
   top50Count: number;
   bestRank: number | null;
   avgRank: number | null;
+  rankedInAvgRank?: number | null;
 }
 
 export interface UserDashboardResponse {
@@ -55,6 +57,7 @@ export interface UserDashboardResponse {
     isPublic: boolean;
     isOwner: boolean;
     avgRank: number | null;
+    rankedInAvgRank?: number | null;
     lastImportedAt: string | null;
     createdAt: string;
   };
@@ -68,6 +71,7 @@ export interface UserDashboardResponse {
     top50Count: number;
     bestRank: number | null;
     avgRank: number | null;
+    rankedInAvgRank?: number | null;
     levels: LevelSummaryItem[];
   };
   trend: Array<{
@@ -78,9 +82,17 @@ export interface UserDashboardResponse {
     rankUpCount: number;
     rankDownCount: number;
     avgRank: number | null;
+    rankedInAvgRank?: number | null;
     targetScope: string;
     byLevel?: Partial<
-      Record<LevelLabel, { rankedInCount: number; avgRank: number | null } | null>
+      Record<
+        LevelLabel,
+        {
+          rankedInCount: number;
+          avgRank: number | null;
+          rankedInAvgRank?: number | null;
+        } | null
+      >
     >;
   }>;
 }
@@ -235,6 +247,7 @@ export interface ImportSessionItem {
   rankUpCount: number;
   rankDownCount: number;
   avgRank: number | null;
+  rankedInAvgRank?: number | null;
   isPartial: boolean;
   executedAt: string;
 }
@@ -255,10 +268,20 @@ export interface SessionComparisonItem {
   changeType: 'NEW_IN' | 'DROPPED_OUT' | 'UP' | 'DOWN' | 'KEEP';
 }
 
+export interface ChartListTrendPoint {
+  sessionId: string;
+  executedAt: string;
+  rankedInCount: number;
+  avgRank: number | null;
+  rankedInAvgRank?: number | null;
+  recordedCharts: number;
+}
+
 export interface UserChartList {
   id: string;
   name: string;
   chartIds: number[];
   createdAt: string;
   updatedAt: string;
+  trend?: ChartListTrendPoint[];
 }

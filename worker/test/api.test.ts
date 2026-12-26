@@ -316,12 +316,36 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
       }>;
     };
     expect(dashData.trend).toHaveLength(2);
-    expect(dashData.trend[0].byLevel['16']).toEqual({ rankedInCount: 1, avgRank: 80 });
-    expect(dashData.trend[0].byLevel['15+']).toEqual({ rankedInCount: 1, avgRank: 25 });
-    expect(dashData.trend[0].byLevel['15']).toEqual({ rankedInCount: 0, avgRank: null });
-    expect(dashData.trend[1].byLevel['16']).toEqual({ rankedInCount: 0, avgRank: null });
-    expect(dashData.trend[1].byLevel['15+']).toEqual({ rankedInCount: 1, avgRank: 18 });
-    expect(dashData.trend[1].byLevel['15']).toEqual({ rankedInCount: 1, avgRank: 60 });
+    expect(dashData.trend[0].byLevel['16']).toEqual({
+      rankedInCount: 1,
+      avgRank: 80,
+      rankedInAvgRank: 80,
+    });
+    expect(dashData.trend[0].byLevel['15+']).toEqual({
+      rankedInCount: 1,
+      avgRank: 25,
+      rankedInAvgRank: 25,
+    });
+    expect(dashData.trend[0].byLevel['15']).toEqual({
+      rankedInCount: 0,
+      avgRank: 101,
+      rankedInAvgRank: null,
+    });
+    expect(dashData.trend[1].byLevel['16']).toEqual({
+      rankedInCount: 0,
+      avgRank: 101,
+      rankedInAvgRank: null,
+    });
+    expect(dashData.trend[1].byLevel['15+']).toEqual({
+      rankedInCount: 1,
+      avgRank: 18,
+      rankedInAvgRank: 18,
+    });
+    expect(dashData.trend[1].byLevel['15']).toEqual({
+      rankedInCount: 1,
+      avgRank: 60,
+      rankedInAvgRank: 60,
+    });
 
     const recRes = await req('/api/v1/users/kei_chuni/records');
     expect(recRes.status).toBe(200);
@@ -1023,7 +1047,90 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     });
     const { token: otherToken } = (await regOther.json()) as { token: string };
 
-    // 1. リスト作成（重複 chartId は自動で一意化される）
+    // 0. 2回分のランキング履歴を作成（部分更新セッションでも前回順位を引き継いでリスト推移が算出されることを検証）
+    const st1 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15', '15+'],
+        player: { playerName: 'リストテスト' },
+        records: [
+          {
+            idx: 2967,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'YOUNITHM',
+            highScore: 1009900,
+            rank: 30,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+          {
+            idx: 2718,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'I Wanna',
+            highScore: 1009950,
+            rank: 10,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: it1 } = (await st1.json()) as { importToken: string };
+    await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ importToken: it1 }),
+    });
+
+    // 2回目は Lv.15+ (YOUNITHM: 30位 -> 20位) のみ部分更新
+    const st2 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15+'],
+        player: { playerName: 'リストテスト' },
+        records: [
+          {
+            idx: 2967,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'YOUNITHM',
+            highScore: 1009970,
+            rank: 20,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: it2 } = (await st2.json()) as { importToken: string };
+    await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ importToken: it2 }),
+    });
+
+    const recListRes = await req('/api/v1/users/list_owner/records', {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    const { records: ownerRecs } = (await recListRes.json()) as {
+      records: Array<{ chartId: number; songIdx: number }>;
+    };
+    const cid1 = ownerRecs.find((r) => r.songIdx === 2967)!.chartId;
+    const cid2 = ownerRecs.find((r) => r.songIdx === 2718)!.chartId;
+
+    // 1. リスト作成（重複 chartId は自動で一意化され、過去セッションからの推移データも即返却される）
     const createRes = await req('/api/v1/users/list_owner/lists', {
       method: 'POST',
       headers: {
@@ -1032,15 +1139,24 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
       },
       body: JSON.stringify({
         name: '全国1位狙い',
-        chartIds: [12, 34, 12, 56],
+        chartIds: [cid1, cid2, cid1],
       }),
     });
     expect(createRes.status).toBe(201);
     const { list: createdList } = (await createRes.json()) as {
-      list: { id: string; name: string; chartIds: number[] };
+      list: {
+        id: string;
+        name: string;
+        chartIds: number[];
+        trend: Array<{ rankedInCount: number; avgRank: number | null }>;
+      };
     };
     expect(createdList.name).toBe('全国1位狙い');
-    expect(createdList.chartIds).toEqual([12, 34, 56]);
+    expect(createdList.chartIds).toEqual([cid1, cid2]);
+    // 1回目: (30位 + 10位)/2 = 20位、2回目: (20位 + 引き継ぎ10位)/2 = 15位
+    expect(createdList.trend).toHaveLength(2);
+    expect(createdList.trend[0]).toMatchObject({ rankedInCount: 2, avgRank: 20 });
+    expect(createdList.trend[1]).toMatchObject({ rankedInCount: 2, avgRank: 15 });
 
     // 2. 他ユーザーからの作成・編集・削除は 403 で拒否されること
     const forbiddenUpdate = await req(
@@ -1111,5 +1227,116 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     });
     const afterDel = (await afterDelRes.json()) as { lists: unknown[] };
     expect(afterDel.lists).toHaveLength(0);
+  });
+
+  it('案2: 平均40位のユーザーが圏外曲を90位に新規ランクインさせた際、全体平均順位(圏外=101位換算)が確実に上昇しランクイン内平均も併記取得できる', async () => {
+    const regRes = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'avg_paradox_tester',
+        password: 'password1234',
+        displayName: '平均検証',
+        isPublic: true,
+      }),
+    });
+    const { token } = (await regRes.json()) as { token: string };
+
+    // 1回目: 曲A=40位、曲B=圏外 -> 全体平均=(40+101)/2=70.5位、ランクイン内平均=40位
+    const s1 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15'],
+        player: { playerName: '平均検証マン' },
+        records: [
+          {
+            idx: 1001,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Song A',
+            highScore: 1009900,
+            rank: 40,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+          {
+            idx: 1002,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Song B',
+            highScore: 1009500,
+            rank: null,
+            isOutOfRank: true,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: t1 } = (await s1.json()) as { importToken: string };
+    await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ importToken: t1 }),
+    });
+
+    // 2回目: 圏外だった曲Bを 90位 に新規ランクイン -> 全体平均=(40+90)/2=65位(70.5位から+5.5位上昇!)、ランクイン内平均=65位
+    const s2 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15'],
+        player: { playerName: '平均検証マン' },
+        records: [
+          {
+            idx: 1001,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Song A',
+            highScore: 1009900,
+            rank: 40,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+          {
+            idx: 1002,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Song B',
+            highScore: 1009820,
+            rank: 90,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: t2 } = (await s2.json()) as { importToken: string };
+    await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ importToken: t2 }),
+    });
+
+    const dashRes = await req('/api/v1/users/avg_paradox_tester');
+    const dash = (await dashRes.json()) as {
+      summary: { avgRank: number | null; rankedInAvgRank: number | null };
+      trend: Array<{ avgRank: number | null; rankedInAvgRank: number | null }>;
+    };
+
+    expect(dash.trend[0]).toMatchObject({ avgRank: 70.5, rankedInAvgRank: 40 });
+    expect(dash.trend[1]).toMatchObject({ avgRank: 65, rankedInAvgRank: 65 });
+    expect(dash.trend[1].avgRank!).toBeLessThan(dash.trend[0].avgRank!);
+    expect(dash.summary).toMatchObject({ avgRank: 65, rankedInAvgRank: 65 });
   });
 });

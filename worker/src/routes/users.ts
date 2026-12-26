@@ -2,7 +2,7 @@ import { Context, Hono } from 'hono';
 import { z } from 'zod';
 import { Env, Variables } from '../types';
 import { checkCanViewUser, requireAuthUser } from '../middleware';
-import { recalculateUserCachedStats } from './imports';
+import { computeOverallAndRankedInAvg, recalculateUserCachedStats } from './imports';
 import { ensureChartConstantsSynced } from './songs';
 
 export const userRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
@@ -10,35 +10,56 @@ export const userRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 /**
  * GET /api/v1/users
  * 登録プレイヤー一覧・検索（非公開ユーザーも含め、非公開の場合は統計・CHUNITHM情報をすべてマスクして返却）
+ * 平均順位は「全体平均（圏外=101位換算）」をメインとし、「ランクイン内平均」も併せて返却する（案2）
  */
 userRoutes.get('/', async (c) => {
   const q = (c.req.query('q') || '').trim().toLowerCase();
   const sort = c.req.query('sort') || 'total';
 
-  // 非公開ユーザーの内部スコアや順位が並び順から推測されないよう、公開ユーザーのみ統計ソートを適用し非公開ユーザーは後ろに並べる
-  const pubTotal = 'CASE WHEN is_public = 1 THEN ranked_in_total ELSE 0 END';
-  const pubLv16 = 'CASE WHEN is_public = 1 THEN ranked_in_lv16 ELSE 0 END';
-  const pubLv15p = 'CASE WHEN is_public = 1 THEN ranked_in_lv15p ELSE 0 END';
-  const pubUpdated = "CASE WHEN is_public = 1 THEN COALESCE(last_imported_at, '') ELSE '' END";
-  const pubAvgRank =
-    'CASE WHEN is_public = 1 THEN (CASE WHEN avg_rank IS NULL THEN 999 ELSE avg_rank END) ELSE 999 END';
+  const [totalChartsRow, aggRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total_charts
+       FROM charts c
+       JOIN songs s ON s.idx = c.song_idx
+       WHERE c.is_target = 1 AND s.is_deleted = 0`
+    ).first<{ total_charts: number }>(),
+    c.env.DB.prepare(
+      `SELECT
+         r.username,
+         COUNT(r.chart_id) AS recorded_cnt,
+         COUNT(CASE WHEN r.current_rank IS NOT NULL THEN 1 END) AS ranked_cnt,
+         COALESCE(SUM(CASE WHEN r.current_rank IS NOT NULL THEN r.current_rank ELSE 0 END), 0) AS rank_sum
+       FROM user_latest_records r
+       JOIN charts c ON c.id = r.chart_id
+       JOIN songs s ON s.idx = c.song_idx
+       WHERE c.is_target = 1 AND s.is_deleted = 0
+       GROUP BY r.username`
+    ).all<{
+      username: string;
+      recorded_cnt: number;
+      ranked_cnt: number;
+      rank_sum: number;
+    }>(),
+  ]);
 
-  let orderBy = `is_public DESC, ${pubTotal} DESC, ${pubLv16} DESC, ${pubLv15p} DESC, ${pubUpdated} DESC, created_at DESC, username ASC`;
-  if (sort === 'lv16') {
-    orderBy = `is_public DESC, ${pubLv16} DESC, ${pubTotal} DESC, ${pubUpdated} DESC, created_at DESC, username ASC`;
-  } else if (sort === 'lv15p') {
-    orderBy = `is_public DESC, ${pubLv15p} DESC, ${pubTotal} DESC, ${pubUpdated} DESC, created_at DESC, username ASC`;
-  } else if (sort === 'updated') {
-    orderBy = `is_public DESC, ${pubUpdated} DESC, ${pubTotal} DESC, created_at DESC, username ASC`;
-  } else if (sort === 'avg_rank') {
-    orderBy = `is_public DESC, ${pubAvgRank} ASC, ${pubTotal} DESC, created_at DESC, username ASC`;
+  const totalTargetCharts = totalChartsRow?.total_charts ?? 0;
+  const userAggMap = new Map<
+    string,
+    { recordedCnt: number; rankedCnt: number; rankSum: number }
+  >();
+  for (const a of aggRes.results || []) {
+    userAggMap.set(a.username, {
+      recordedCnt: a.recorded_cnt,
+      rankedCnt: a.ranked_cnt,
+      rankSum: a.rank_sum,
+    });
   }
 
   let sql = `
     SELECT username, display_name, is_public,
            chuni_player_name, chuni_rating, chuni_honor_text,
            ranked_in_total, ranked_in_lv16, ranked_in_lv15p, ranked_in_lv15,
-           top10_total, top1_total, avg_rank, last_imported_at
+           top10_total, top1_total, avg_rank, last_imported_at, created_at
     FROM users
   `;
   const binds: string[] = [];
@@ -49,17 +70,18 @@ userRoutes.get('/', async (c) => {
     binds.push(like, like, like);
   }
 
-  sql += ` ORDER BY ${orderBy} LIMIT 100`;
-
   const stmt = c.env.DB.prepare(sql);
   const res = binds.length > 0 ? await stmt.bind(...binds).all() : await stmt.all();
 
-  return c.json({
-    users: (res.results || []).map((r: Record<string, unknown>) => {
-      const isPublic = r.is_public === 1;
-      if (!isPublic) {
-        return {
-          username: r.username,
+  const mapped = (res.results || []).map((r: Record<string, unknown>) => {
+    const username = String(r.username);
+    const isPublic = r.is_public === 1;
+    const createdAt = String(r.created_at || '');
+    if (!isPublic) {
+      return {
+        _createdAt: createdAt,
+        item: {
+          username,
           displayName: r.display_name,
           isPublic: false,
           chuniPlayerName: null,
@@ -72,27 +94,104 @@ userRoutes.get('/', async (c) => {
           top10Total: null,
           top1Total: null,
           avgRank: null,
+          rankedInAvgRank: null,
           lastImportedAt: null,
-        };
-      }
+        },
+      };
+    }
 
-      return {
-        username: r.username,
+    const agg = userAggMap.get(username);
+    const rankedInTotal = agg ? agg.rankedCnt : Number(r.ranked_in_total || 0);
+    const hasAnyData = Boolean(r.last_imported_at) || (agg?.recordedCnt ?? 0) > 0;
+    const computed = computeOverallAndRankedInAvg({
+      totalCharts: totalTargetCharts,
+      rankedInCount: rankedInTotal,
+      rankSum: agg?.rankSum ?? 0,
+      hasAnyData,
+    });
+
+    return {
+      _createdAt: createdAt,
+      item: {
+        username,
         displayName: r.display_name,
         isPublic: true,
         chuniPlayerName: r.chuni_player_name,
         chuniRating: r.chuni_rating,
         chuniHonorText: r.chuni_honor_text,
-        rankedInTotal: r.ranked_in_total,
-        rankedInLv16: r.ranked_in_lv16,
-        rankedInLv15p: r.ranked_in_lv15p,
-        rankedInLv15: r.ranked_in_lv15,
-        top10Total: r.top10_total,
-        top1Total: r.top1_total,
-        avgRank: r.avg_rank,
-        lastImportedAt: r.last_imported_at,
-      };
-    }),
+        rankedInTotal,
+        rankedInLv16: Number(r.ranked_in_lv16 || 0),
+        rankedInLv15p: Number(r.ranked_in_lv15p || 0),
+        rankedInLv15: Number(r.ranked_in_lv15 || 0),
+        top10Total: Number(r.top10_total || 0),
+        top1Total: Number(r.top1_total || 0),
+        avgRank: computed.avgRank,
+        rankedInAvgRank: computed.rankedInAvgRank,
+        lastImportedAt: (r.last_imported_at as string | null) ?? null,
+      },
+    };
+  });
+
+  // 非公開ユーザーの内部統計は一切ソート評価に使わず、公開ユーザーの後ろに登録順で配置
+  mapped.sort((a, b) => {
+    if (a.item.isPublic !== b.item.isPublic) {
+      return a.item.isPublic ? -1 : 1;
+    }
+    if (!a.item.isPublic) {
+      if (b._createdAt !== a._createdAt) return b._createdAt.localeCompare(a._createdAt);
+      return a.item.username.localeCompare(b.item.username);
+    }
+
+    const ua = a.item;
+    const ub = b.item;
+    const updA = ua.lastImportedAt || '';
+    const updB = ub.lastImportedAt || '';
+
+    if (sort === 'lv16') {
+      if ((ub.rankedInLv16 ?? 0) !== (ua.rankedInLv16 ?? 0)) {
+        return (ub.rankedInLv16 ?? 0) - (ua.rankedInLv16 ?? 0);
+      }
+      if ((ub.rankedInTotal ?? 0) !== (ua.rankedInTotal ?? 0)) {
+        return (ub.rankedInTotal ?? 0) - (ua.rankedInTotal ?? 0);
+      }
+    } else if (sort === 'lv15p') {
+      if ((ub.rankedInLv15p ?? 0) !== (ua.rankedInLv15p ?? 0)) {
+        return (ub.rankedInLv15p ?? 0) - (ua.rankedInLv15p ?? 0);
+      }
+      if ((ub.rankedInTotal ?? 0) !== (ua.rankedInTotal ?? 0)) {
+        return (ub.rankedInTotal ?? 0) - (ua.rankedInTotal ?? 0);
+      }
+    } else if (sort === 'updated') {
+      if (updB !== updA) return updB.localeCompare(updA);
+      if ((ub.rankedInTotal ?? 0) !== (ua.rankedInTotal ?? 0)) {
+        return (ub.rankedInTotal ?? 0) - (ua.rankedInTotal ?? 0);
+      }
+    } else if (sort === 'avg_rank') {
+      const ra = ua.avgRank ?? 999;
+      const rb = ub.avgRank ?? 999;
+      if (ra !== rb) return ra - rb;
+      if ((ub.rankedInTotal ?? 0) !== (ua.rankedInTotal ?? 0)) {
+        return (ub.rankedInTotal ?? 0) - (ua.rankedInTotal ?? 0);
+      }
+    } else {
+      if ((ub.rankedInTotal ?? 0) !== (ua.rankedInTotal ?? 0)) {
+        return (ub.rankedInTotal ?? 0) - (ua.rankedInTotal ?? 0);
+      }
+      if ((ub.rankedInLv16 ?? 0) !== (ua.rankedInLv16 ?? 0)) {
+        return (ub.rankedInLv16 ?? 0) - (ua.rankedInLv16 ?? 0);
+      }
+      if ((ub.rankedInLv15p ?? 0) !== (ua.rankedInLv15p ?? 0)) {
+        return (ub.rankedInLv15p ?? 0) - (ua.rankedInLv15p ?? 0);
+      }
+    }
+
+    if (updB !== updA) return updB.localeCompare(updA);
+    if (b._createdAt !== a._createdAt) return b._createdAt.localeCompare(a._createdAt);
+    return ua.username.localeCompare(ub.username);
+  });
+
+  return c.json({
+    users: mapped.slice(0, 100).map((m) => m.item),
   });
 });
 
@@ -117,6 +216,7 @@ userRoutes.get('/:username', async (c) => {
        c.level_label,
        c.level_code,
        COUNT(c.id) AS total_charts,
+       COUNT(r.chart_id) AS recorded_charts,
        COUNT(CASE WHEN r.high_score > 0 THEN 1 END) AS played_charts,
        COUNT(CASE WHEN r.current_rank IS NOT NULL THEN 1 END) AS ranked_in_count,
        COUNT(CASE WHEN r.current_rank = 1 THEN 1 END) AS top1_count,
@@ -124,10 +224,11 @@ userRoutes.get('/:username', async (c) => {
        COUNT(CASE WHEN r.current_rank IS NOT NULL AND r.current_rank <= 30 THEN 1 END) AS top30_count,
        COUNT(CASE WHEN r.current_rank IS NOT NULL AND r.current_rank <= 50 THEN 1 END) AS top50_count,
        MIN(r.current_rank) AS best_rank,
-       AVG(CASE WHEN r.current_rank IS NOT NULL THEN r.current_rank END) AS avg_rank
+       COALESCE(SUM(CASE WHEN r.current_rank IS NOT NULL THEN r.current_rank ELSE 0 END), 0) AS rank_sum
      FROM charts c
+     JOIN songs s ON s.idx = c.song_idx
      LEFT JOIN user_latest_records r ON r.chart_id = c.id AND r.username = ?
-     WHERE c.is_target = 1
+     WHERE c.is_target = 1 AND s.is_deleted = 0
      GROUP BY c.level_label, c.level_code
      ORDER BY c.level_code DESC`
   )
@@ -136,6 +237,7 @@ userRoutes.get('/:username', async (c) => {
       level_label: string;
       level_code: number;
       total_charts: number;
+      recorded_charts: number;
       played_charts: number;
       ranked_in_count: number;
       top1_count: number;
@@ -143,92 +245,38 @@ userRoutes.get('/:username', async (c) => {
       top30_count: number;
       top50_count: number;
       best_rank: number | null;
-      avg_rank: number | null;
+      rank_sum: number;
     }>();
 
-  // 全体およびレベル別推移グラフ用のセッション履歴 (直近50回を時系列昇順で取得)
-  const trendRes = await c.env.DB.prepare(
-    `SELECT id, executed_at, ranked_in_count, ranked_in_diff, rank_up_count, rank_down_count, avg_rank, target_scope
-     FROM (
-       SELECT id, executed_at, ranked_in_count, ranked_in_diff, rank_up_count, rank_down_count, avg_rank, target_scope
-       FROM import_sessions
-       WHERE username = ?
-       ORDER BY executed_at DESC
-       LIMIT 50
-     )
-     ORDER BY executed_at ASC`
-  )
-    .bind(user.username)
-    .all<{
-      id: string;
-      executed_at: string;
-      ranked_in_count: number;
-      ranked_in_diff: number;
-      rank_up_count: number;
-      rank_down_count: number;
-      avg_rank: number | null;
-      target_scope: string;
-    }>();
+  const userHasImportedData =
+    Boolean(user.last_imported_at) ||
+    (breakdownRes.results || []).some((b) => b.recorded_charts > 0);
 
-  const sessionList = trendRes.results || [];
-  const levelStatsBySession = new Map<
-    string,
-    Record<string, { rankedInCount: number; avgRank: number | null }>
-  >();
-
-  if (sessionList.length > 0) {
-    const placeholders = sessionList.map(() => '?').join(', ');
-    const sessionIds = sessionList.map((s) => s.id);
-    const lvTrendRes = await c.env.DB.prepare(
-      `SELECT
-         rr.session_id,
-         c.level_label,
-         COUNT(rr.id) AS recorded_charts,
-         COUNT(CASE WHEN rr.rank IS NOT NULL THEN 1 END) AS ranked_in_count,
-         AVG(CASE WHEN rr.rank IS NOT NULL THEN rr.rank END) AS avg_rank
-       FROM ranking_records rr
-       JOIN charts c ON c.id = rr.chart_id
-       WHERE rr.username = ?
-         AND c.is_target = 1
-         AND rr.session_id IN (${placeholders})
-       GROUP BY rr.session_id, c.level_label`
-    )
-      .bind(user.username, ...sessionIds)
-      .all<{
-        session_id: string;
-        level_label: string;
-        recorded_charts: number;
-        ranked_in_count: number;
-        avg_rank: number | null;
-      }>();
-
-    for (const row of lvTrendRes.results || []) {
-      if (row.recorded_charts <= 0) continue;
-      const mapForSession = levelStatsBySession.get(row.session_id) || {};
-      mapForSession[row.level_label] = {
-        rankedInCount: row.ranked_in_count,
-        avgRank:
-          row.avg_rank !== null && row.avg_rank !== undefined
-            ? Math.round(row.avg_rank * 100) / 100
-            : null,
-      };
-      levelStatsBySession.set(row.session_id, mapForSession);
-    }
-  }
-
-  const levels = (breakdownRes.results || []).map((b) => ({
-    levelLabel: b.level_label,
-    levelCode: b.level_code,
-    totalCharts: b.total_charts,
-    playedCharts: b.played_charts,
-    rankedInCount: b.ranked_in_count,
-    top1Count: b.top1_count,
-    top10Count: b.top10_count,
-    top30Count: b.top30_count,
-    top50Count: b.top50_count,
-    bestRank: b.best_rank,
-    avgRank: b.avg_rank !== null ? Math.round(b.avg_rank * 100) / 100 : null,
-  }));
+  const levelTotalMap = new Map<string, number>();
+  const levels = (breakdownRes.results || []).map((b) => {
+    levelTotalMap.set(b.level_label, b.total_charts);
+    const lvAvg = computeOverallAndRankedInAvg({
+      totalCharts: b.total_charts,
+      rankedInCount: b.ranked_in_count,
+      rankSum: b.rank_sum,
+      hasAnyData: userHasImportedData && (b.recorded_charts > 0 || Boolean(user.last_imported_at)),
+    });
+    return {
+      levelLabel: b.level_label,
+      levelCode: b.level_code,
+      totalCharts: b.total_charts,
+      playedCharts: b.played_charts,
+      rankedInCount: b.ranked_in_count,
+      top1Count: b.top1_count,
+      top10Count: b.top10_count,
+      top30Count: b.top30_count,
+      top50Count: b.top50_count,
+      bestRank: b.best_rank,
+      avgRank: lvAvg.avgRank,
+      rankedInAvgRank: lvAvg.rankedInAvgRank,
+      _rankSum: b.rank_sum,
+    };
+  });
 
   const totals = levels.reduce(
     (acc, lv) => {
@@ -239,6 +287,7 @@ userRoutes.get('/:username', async (c) => {
       acc.top10Count += lv.top10Count;
       acc.top30Count += lv.top30Count;
       acc.top50Count += lv.top50Count;
+      acc.rankSum += lv._rankSum;
       if (lv.bestRank !== null) {
         acc.bestRank = acc.bestRank === null ? lv.bestRank : Math.min(acc.bestRank, lv.bestRank);
       }
@@ -252,9 +301,153 @@ userRoutes.get('/:username', async (c) => {
       top10Count: 0,
       top30Count: 0,
       top50Count: 0,
+      rankSum: 0,
       bestRank: null as number | null,
     }
   );
+
+  const overallAvg = computeOverallAndRankedInAvg({
+    totalCharts: totals.totalCharts,
+    rankedInCount: totals.rankedInCount,
+    rankSum: totals.rankSum,
+    hasAnyData: userHasImportedData,
+  });
+
+  // 全体およびレベル別推移グラフ用のセッション履歴（時系列リプレイで部分更新引き継ぎ＋圏外101位換算を正確に算出）
+  const [allSessionsRes, allRecordsRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id, executed_at, ranked_in_count, ranked_in_diff, rank_up_count, rank_down_count, avg_rank, target_scope
+       FROM import_sessions
+       WHERE username = ?
+       ORDER BY executed_at ASC`
+    )
+      .bind(user.username)
+      .all<{
+        id: string;
+        executed_at: string;
+        ranked_in_count: number;
+        ranked_in_diff: number;
+        rank_up_count: number;
+        rank_down_count: number;
+        avg_rank: number | null;
+        target_scope: string;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT rr.session_id, rr.chart_id, rr.rank, c.level_label
+       FROM ranking_records rr
+       JOIN charts c ON c.id = rr.chart_id
+       JOIN songs s ON s.idx = c.song_idx
+       WHERE rr.username = ? AND c.is_target = 1 AND s.is_deleted = 0`
+    )
+      .bind(user.username)
+      .all<{
+        session_id: string;
+        chart_id: number;
+        rank: number | null;
+        level_label: string;
+      }>(),
+  ]);
+
+  const allSessionList = allSessionsRes.results || [];
+  const recordsBySession = new Map<
+    string,
+    Array<{ chartId: number; rank: number | null; levelLabel: string }>
+  >();
+  for (const r of allRecordsRes.results || []) {
+    let arr = recordsBySession.get(r.session_id);
+    if (!arr) {
+      arr = [];
+      recordsBySession.set(r.session_id, arr);
+    }
+    arr.push({ chartId: r.chart_id, rank: r.rank, levelLabel: r.level_label });
+  }
+
+  const latestByChart = new Map<number, { rank: number | null; levelLabel: string }>();
+  const seenLevels = new Set<string>();
+
+  const fullTrend = allSessionList.map((t) => {
+    const scopes = t.target_scope
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const sc of scopes) seenLevels.add(sc);
+
+    const updates = recordsBySession.get(t.id) || [];
+    for (const u of updates) {
+      latestByChart.set(u.chartId, { rank: u.rank, levelLabel: u.levelLabel });
+      seenLevels.add(u.levelLabel);
+    }
+
+    let allRankedCnt = 0;
+    let allRankSum = 0;
+    const lvCounts: Record<string, { recorded: number; ranked: number; sum: number }> = {
+      '16': { recorded: 0, ranked: 0, sum: 0 },
+      '15+': { recorded: 0, ranked: 0, sum: 0 },
+      '15': { recorded: 0, ranked: 0, sum: 0 },
+    };
+
+    for (const st of latestByChart.values()) {
+      const bucket = lvCounts[st.levelLabel];
+      if (bucket) bucket.recorded++;
+      if (st.rank !== null && st.rank !== undefined) {
+        allRankedCnt++;
+        allRankSum += st.rank;
+        if (bucket) {
+          bucket.ranked++;
+          bucket.sum += st.rank;
+        }
+      }
+    }
+
+    const sessionAllAvg = computeOverallAndRankedInAvg({
+      totalCharts: Math.max(totals.totalCharts, latestByChart.size),
+      rankedInCount: allRankedCnt,
+      rankSum: allRankSum,
+      hasAnyData: latestByChart.size > 0 || scopes.length > 0,
+    });
+
+    const byLevel: Record<
+      string,
+      {
+        rankedInCount: number;
+        avgRank: number | null;
+        rankedInAvgRank: number | null;
+      } | null
+    > = {};
+
+    for (const lv of ['16', '15+', '15']) {
+      const b = lvCounts[lv];
+      if (b.recorded > 0 || seenLevels.has(lv)) {
+        const lvTotal = Math.max(levelTotalMap.get(lv) ?? 0, b.recorded);
+        const lvComputed = computeOverallAndRankedInAvg({
+          totalCharts: lvTotal > 0 ? lvTotal : 1,
+          rankedInCount: b.ranked,
+          rankSum: b.sum,
+          hasAnyData: true,
+        });
+        byLevel[lv] = {
+          rankedInCount: b.ranked,
+          avgRank: lvComputed.avgRank,
+          rankedInAvgRank: lvComputed.rankedInAvgRank,
+        };
+      } else {
+        byLevel[lv] = null;
+      }
+    }
+
+    return {
+      sessionId: t.id,
+      executedAt: t.executed_at,
+      rankedInCount: latestByChart.size > 0 ? allRankedCnt : t.ranked_in_count,
+      rankedInDiff: t.ranked_in_diff,
+      rankUpCount: t.rank_up_count,
+      rankDownCount: t.rank_down_count,
+      avgRank: sessionAllAvg.avgRank,
+      rankedInAvgRank: sessionAllAvg.rankedInAvgRank,
+      targetScope: t.target_scope,
+      byLevel,
+    };
+  });
 
   return c.json({
     profile: {
@@ -266,47 +459,25 @@ userRoutes.get('/:username', async (c) => {
       chuniHonorText: user.chuni_honor_text,
       isPublic: user.is_public === 1,
       isOwner,
-      avgRank: user.avg_rank,
+      avgRank: overallAvg.avgRank,
+      rankedInAvgRank: overallAvg.rankedInAvgRank,
       lastImportedAt: user.last_imported_at,
       createdAt: user.created_at,
     },
     summary: {
-      ...totals,
-      avgRank: user.avg_rank,
-      levels,
+      totalCharts: totals.totalCharts,
+      playedCharts: totals.playedCharts,
+      rankedInCount: totals.rankedInCount,
+      top1Count: totals.top1Count,
+      top10Count: totals.top10Count,
+      top30Count: totals.top30Count,
+      top50Count: totals.top50Count,
+      bestRank: totals.bestRank,
+      avgRank: overallAvg.avgRank,
+      rankedInAvgRank: overallAvg.rankedInAvgRank,
+      levels: levels.map(({ _rankSum, ...rest }) => rest),
     },
-    trend: sessionList.map((t) => {
-      const scopes = t.target_scope
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const recordedByLv = levelStatsBySession.get(t.id) || {};
-      const byLevel: Record<
-        string,
-        { rankedInCount: number; avgRank: number | null } | null
-      > = {};
-      for (const lv of ['16', '15+', '15']) {
-        if (recordedByLv[lv]) {
-          byLevel[lv] = recordedByLv[lv];
-        } else if (scopes.includes(lv)) {
-          byLevel[lv] = { rankedInCount: 0, avgRank: null };
-        } else {
-          byLevel[lv] = null;
-        }
-      }
-
-      return {
-        sessionId: t.id,
-        executedAt: t.executed_at,
-        rankedInCount: t.ranked_in_count,
-        rankedInDiff: t.ranked_in_diff,
-        rankUpCount: t.rank_up_count,
-        rankDownCount: t.rank_down_count,
-        avgRank: t.avg_rank,
-        targetScope: t.target_scope,
-        byLevel,
-      };
-    }),
+    trend: fullTrend.slice(-50),
   });
 });
 
@@ -520,30 +691,81 @@ userRoutes.get('/:username/sessions', async (c) => {
     return c.json({ error: access.error }, access.status);
   }
 
-  const res = await c.env.DB.prepare(
-    `SELECT id, target_scope, fetched_chart_count, ranked_in_count, ranked_in_diff,
-            rank_up_count, rank_down_count, avg_rank, is_partial, executed_at
-     FROM import_sessions
-     WHERE username = ?
-     ORDER BY executed_at DESC
-     LIMIT 100`
-  )
-    .bind(access.user.username)
-    .all();
+  const [totalRow, sessionsRes, recRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total_charts
+       FROM charts c
+       JOIN songs s ON s.idx = c.song_idx
+       WHERE c.is_target = 1 AND s.is_deleted = 0`
+    ).first<{ total_charts: number }>(),
+    c.env.DB.prepare(
+      `SELECT id, target_scope, fetched_chart_count, ranked_in_count, ranked_in_diff,
+              rank_up_count, rank_down_count, avg_rank, is_partial, executed_at
+       FROM import_sessions
+       WHERE username = ?
+       ORDER BY executed_at ASC`
+    )
+      .bind(access.user.username)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT rr.session_id, rr.chart_id, rr.rank
+       FROM ranking_records rr
+       JOIN charts c ON c.id = rr.chart_id
+       JOIN songs s ON s.idx = c.song_idx
+       WHERE rr.username = ? AND c.is_target = 1 AND s.is_deleted = 0`
+    )
+      .bind(access.user.username)
+      .all<{ session_id: string; chart_id: number; rank: number | null }>(),
+  ]);
 
-  return c.json({
-    sessions: (res.results || []).map((s: Record<string, unknown>) => ({
+  const totalCharts = totalRow?.total_charts ?? 0;
+  const bySess = new Map<string, Array<{ chartId: number; rank: number | null }>>();
+  for (const r of recRes.results || []) {
+    let arr = bySess.get(r.session_id);
+    if (!arr) {
+      arr = [];
+      bySess.set(r.session_id, arr);
+    }
+    arr.push({ chartId: r.chart_id, rank: r.rank });
+  }
+
+  const latestMap = new Map<number, number | null>();
+  const computedSessions = (sessionsRes.results || []).map((s) => {
+    const sid = String(s.id);
+    for (const u of bySess.get(sid) || []) {
+      latestMap.set(u.chartId, u.rank);
+    }
+    let rankedCnt = 0;
+    let rankSum = 0;
+    for (const rk of latestMap.values()) {
+      if (rk !== null && rk !== undefined) {
+        rankedCnt++;
+        rankSum += rk;
+      }
+    }
+    const avgs = computeOverallAndRankedInAvg({
+      totalCharts: Math.max(totalCharts, latestMap.size),
+      rankedInCount: rankedCnt,
+      rankSum,
+      hasAnyData: true,
+    });
+    return {
       id: s.id,
       targetScope: s.target_scope,
       fetchedChartCount: s.fetched_chart_count,
-      rankedInCount: s.ranked_in_count,
+      rankedInCount: latestMap.size > 0 ? rankedCnt : s.ranked_in_count,
       rankedInDiff: s.ranked_in_diff,
       rankUpCount: s.rank_up_count,
       rankDownCount: s.rank_down_count,
-      avgRank: s.avg_rank,
+      avgRank: avgs.avgRank,
+      rankedInAvgRank: avgs.rankedInAvgRank,
       isPartial: s.is_partial === 1,
       executedAt: s.executed_at,
-    })),
+    };
+  });
+
+  return c.json({
+    sessions: computedSessions.reverse().slice(0, 100),
   });
 });
 
@@ -794,6 +1016,7 @@ const ChartListInputSchema = z.object({
     .max(40, 'リスト名は40文字以内で入力してください'),
   chartIds: z
     .array(z.number().int().positive())
+    .min(1, 'リストに入れる曲を1曲以上選択してください')
     .max(500, '1つのリストに登録できる譜面数は最大500譜面です'),
 });
 
@@ -815,9 +1038,138 @@ function parseStoredChartIds(rawJson: string): number[] {
   }
 }
 
+interface RawChartListMeta {
+  id: string;
+  name: string;
+  chartIds: number[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface ChartListTrendPoint {
+  sessionId: string;
+  executedAt: string;
+  rankedInCount: number;
+  avgRank: number | null;
+  rankedInAvgRank: number | null;
+  recordedCharts: number;
+}
+
+/**
+ * 各カスタムリストに含まれる譜面の過去セッション推移（ランクイン数・平均順位）を算出する。
+ * 一部レベルのみ更新したセッションでも未取得レベルの前回順位を引き継いで正確に集計する。
+ */
+async function attachTrendsToChartLists(
+  db: D1Database,
+  username: string,
+  lists: RawChartListMeta[]
+): Promise<Array<RawChartListMeta & { trend: ChartListTrendPoint[] }>> {
+  if (lists.length === 0) return [];
+
+  const unionChartIds = new Set<number>();
+  for (const list of lists) {
+    for (const cid of list.chartIds) {
+      unionChartIds.add(cid);
+    }
+  }
+
+  if (unionChartIds.size === 0) {
+    return lists.map((l) => ({ ...l, trend: [] }));
+  }
+
+  const [sessionsRes, recordsRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, executed_at
+         FROM import_sessions
+         WHERE username = ?
+         ORDER BY executed_at ASC`
+      )
+      .bind(username)
+      .all<{ id: string; executed_at: string }>(),
+    db
+      .prepare(
+        `SELECT session_id, chart_id, rank
+         FROM ranking_records
+         WHERE username = ?`
+      )
+      .bind(username)
+      .all<{ session_id: string; chart_id: number; rank: number | null }>(),
+  ]);
+
+  const allSessions = sessionsRes.results || [];
+  if (allSessions.length === 0) {
+    return lists.map((l) => ({ ...l, trend: [] }));
+  }
+
+  // セッションごとの更新レコードを索引化（対象リストに含まれる譜面のみ保持）
+  const recordsBySession = new Map<string, Array<{ chartId: number; rank: number | null }>>();
+  for (const r of recordsRes.results || []) {
+    if (!unionChartIds.has(r.chart_id)) continue;
+    let arr = recordsBySession.get(r.session_id);
+    if (!arr) {
+      arr = [];
+      recordsBySession.set(r.session_id, arr);
+    }
+    arr.push({ chartId: r.chart_id, rank: r.rank });
+  }
+
+  return lists.map((list) => {
+    const targetSet = new Set(list.chartIds);
+    const latestRankByChart = new Map<number, number | null>();
+    const fullTrend: ChartListTrendPoint[] = [];
+
+    for (const sess of allSessions) {
+      const sessionUpdates = recordsBySession.get(sess.id);
+      if (sessionUpdates) {
+        for (const upd of sessionUpdates) {
+          if (targetSet.has(upd.chartId)) {
+            latestRankByChart.set(upd.chartId, upd.rank);
+          }
+        }
+      }
+
+      // リスト内の譜面がまだ1曲も一度も取り込まれていない初期セッションは除外
+      if (latestRankByChart.size === 0) {
+        continue;
+      }
+
+      let rankedInCount = 0;
+      let rankSum = 0;
+      for (const rank of latestRankByChart.values()) {
+        if (rank !== null && rank !== undefined) {
+          rankedInCount++;
+          rankSum += rank;
+        }
+      }
+
+      const computedListAvg = computeOverallAndRankedInAvg({
+        totalCharts: list.chartIds.length,
+        rankedInCount,
+        rankSum,
+        hasAnyData: true,
+      });
+
+      fullTrend.push({
+        sessionId: sess.id,
+        executedAt: sess.executed_at,
+        rankedInCount,
+        avgRank: computedListAvg.avgRank,
+        rankedInAvgRank: computedListAvg.rankedInAvgRank,
+        recordedCharts: latestRankByChart.size,
+      });
+    }
+
+    return {
+      ...list,
+      trend: fullTrend.slice(-50),
+    };
+  });
+}
+
 /**
  * GET /api/v1/users/:username/lists
- * ユーザーが作成したカスタム譜面リスト一覧を取得する
+ * ユーザーが作成したカスタム譜面リスト一覧（および各リストの過去推移データ）を取得する
  */
 userRoutes.get('/:username/lists', async (c) => {
   const targetUsername = c.req.param('username');
@@ -843,15 +1195,21 @@ userRoutes.get('/:username/lists', async (c) => {
       updated_at: string;
     }>();
 
-  return c.json({
-    lists: (res.results || []).map((row) => ({
-      id: row.id,
-      name: row.name,
-      chartIds: parseStoredChartIds(row.chart_ids_json),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    })),
-  });
+  const rawLists: RawChartListMeta[] = (res.results || []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    chartIds: parseStoredChartIds(row.chart_ids_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }));
+
+  const listsWithTrend = await attachTrendsToChartLists(
+    c.env.DB,
+    access.user.username,
+    rawLists
+  );
+
+  return c.json({ lists: listsWithTrend });
 });
 
 /**
@@ -896,18 +1254,17 @@ userRoutes.post('/:username/lists', async (c) => {
     .bind(id, authUser, parsed.data.name, JSON.stringify(uniqueChartIds), nowIso, nowIso)
     .run();
 
-  return c.json(
+  const [withTrend] = await attachTrendsToChartLists(c.env.DB, authUser, [
     {
-      list: {
-        id,
-        name: parsed.data.name,
-        chartIds: uniqueChartIds,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
+      id,
+      name: parsed.data.name,
+      chartIds: uniqueChartIds,
+      createdAt: nowIso,
+      updatedAt: nowIso,
     },
-    201
-  );
+  ]);
+
+  return c.json({ list: withTrend }, 201);
 });
 
 /**
@@ -952,15 +1309,17 @@ const updateChartListHandler = async (
     .bind(parsed.data.name, JSON.stringify(uniqueChartIds), nowIso, listId, authUser)
     .run();
 
-  return c.json({
-    list: {
+  const [withTrend] = await attachTrendsToChartLists(c.env.DB, authUser, [
+    {
       id: existing.id,
       name: parsed.data.name,
       chartIds: uniqueChartIds,
       createdAt: existing.created_at,
       updatedAt: nowIso,
     },
-  });
+  ]);
+
+  return c.json({ list: withTrend });
 };
 
 userRoutes.post('/:username/lists/:listId', updateChartListHandler);

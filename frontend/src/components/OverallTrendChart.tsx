@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CartesianGrid,
   LabelList,
@@ -10,16 +10,21 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { LevelLabel, UserDashboardResponse } from '../lib/types';
+import { FolderHeart } from 'lucide-react';
+import type { LevelLabel, UserChartList, UserDashboardResponse } from '../lib/types';
 
-type TrendScope = 'ALL' | LevelLabel;
+type TrendScope = 'ALL' | LevelLabel | `list:${string}`;
 type ViewMode = 'auto' | 'recent5' | 'all_zoom' | 'full_scale';
+type AvgMetricMode = 'overall101' | 'rankedOnly';
 
 interface TrendPoint {
   label: string;
   rankedInCount: number;
   avgRank: number | null;
+  overallAvgRank: number | null;
+  rankedInAvgRank: number | null;
   targetScope: string;
+  recordedCharts?: number;
 }
 
 function formatShortDate(iso: string): string {
@@ -56,7 +61,7 @@ function selectAutoFocusedPoints(points: TrendPoint[], scope: TrendScope): {
 
   let startIdx = 0;
 
-  // 1. 全体タブで先頭に「一部Lvのみ取り込み（現在のランクイン数の60%未満）」の初期データがある場合は除外
+  // 1. 全体タブやカスタムリストで先頭に「一部Lvのみ取り込み（現在の収録数の60%未満）」の初期データがある場合は除外
   if (scope === 'ALL') {
     const latestCount = points[points.length - 1].rankedInCount;
     if (latestCount > 0) {
@@ -65,6 +70,18 @@ function selectAutoFocusedPoints(points: TrendPoint[], scope: TrendScope): {
         idx < points.length - 2 &&
         !isFullThreeLevelScope(points[idx].targetScope) &&
         points[idx].rankedInCount < latestCount * 0.6
+      ) {
+        idx++;
+      }
+      startIdx = idx;
+    }
+  } else if (scope.startsWith('list:')) {
+    const latestRecorded = points[points.length - 1].recordedCharts ?? 0;
+    if (latestRecorded > 0) {
+      let idx = 0;
+      while (
+        idx < points.length - 2 &&
+        (points[idx].recordedCharts ?? latestRecorded) < latestRecorded * 0.6
       ) {
         idx++;
       }
@@ -123,8 +140,8 @@ function computeRankAxis(values: number[], forceFullScale: boolean): {
 } {
   if (forceFullScale || values.length === 0) {
     return {
-      domain: [1, 100],
-      ticks: [1, 25, 50, 75, 100],
+      domain: [1, 101],
+      ticks: [1, 25, 50, 75, 101],
       decimals: 0,
     };
   }
@@ -143,12 +160,12 @@ function computeRankAxis(values: number[], forceFullScale: boolean): {
     Math.floor(Math.round(((rawMin - pad) / step) * 1e6) / 1e6) * step
   );
   let axisMax = Math.min(
-    100,
+    101,
     Math.ceil(Math.round(((rawMax + pad) / step) * 1e6) / 1e6) * step
   );
 
   if (axisMax - axisMin < step * 3) {
-    axisMax = Math.min(100, axisMin + step * 4);
+    axisMax = Math.min(101, axisMin + step * 4);
     if (axisMax - axisMin < step * 3) {
       axisMin = Math.max(1, axisMax - step * 4);
     }
@@ -244,43 +261,108 @@ function computeCountAxis(
 export function OverallTrendChart({
   trend,
   summary,
+  customLists,
+  activeListId,
 }: {
   trend: UserDashboardResponse['trend'];
   summary?: UserDashboardResponse['summary'];
+  customLists?: UserChartList[];
+  activeListId?: string | null;
 }) {
   const [selectedScope, setSelectedScope] = useState<TrendScope>('ALL');
   const [viewMode, setViewMode] = useState<ViewMode>('auto');
+  const [avgMetricMode, setAvgMetricMode] = useState<AvgMetricMode>('overall101');
+  const prevActiveListIdRef = useRef<string | null | undefined>(activeListId);
+
+  // 下部テーブル側でマイリストが選択・作成・解除された際にグラフ対象も連動させる
+  useEffect(() => {
+    if (prevActiveListIdRef.current !== activeListId) {
+      prevActiveListIdRef.current = activeListId;
+      if (activeListId) {
+        setSelectedScope(`list:${activeListId}`);
+      } else if (selectedScope.startsWith('list:')) {
+        setSelectedScope('ALL');
+      }
+    }
+  }, [activeListId, selectedScope]);
+
+  // 表示中だったマイリストが削除された場合は「全体」へ戻す
+  useEffect(() => {
+    if (selectedScope.startsWith('list:')) {
+      const targetId = selectedScope.slice(5);
+      const exists = customLists?.some((l) => l.id === targetId);
+      if (!exists) {
+        setSelectedScope('ALL');
+      }
+    }
+  }, [customLists, selectedScope]);
+
+  const selectedCustomList = useMemo(() => {
+    if (!selectedScope.startsWith('list:') || !customLists) return null;
+    const targetId = selectedScope.slice(5);
+    return customLists.find((l) => l.id === targetId) ?? null;
+  }, [selectedScope, customLists]);
 
   const allScopeData = useMemo<TrendPoint[]>(() => {
+    const pickActiveAvg = (
+      overallVal: number | null | undefined,
+      rankedInVal: number | null | undefined
+    ): number | null => {
+      if (avgMetricMode === 'rankedOnly') {
+        return rankedInVal ?? null;
+      }
+      return overallVal ?? rankedInVal ?? null;
+    };
+
+    if (selectedScope.startsWith('list:')) {
+      if (!selectedCustomList?.trend) return [];
+      return selectedCustomList.trend.map((pt) => ({
+        label: formatShortDate(pt.executedAt),
+        rankedInCount: pt.rankedInCount,
+        avgRank: pickActiveAvg(pt.avgRank, pt.rankedInAvgRank),
+        overallAvgRank: pt.avgRank,
+        rankedInAvgRank: pt.rankedInAvgRank ?? null,
+        targetScope: 'list',
+        recordedCharts: pt.recordedCharts,
+      }));
+    }
+
     if (selectedScope === 'ALL') {
       return trend.map((t) => ({
         label: formatShortDate(t.executedAt),
         rankedInCount: t.rankedInCount,
-        avgRank: t.avgRank,
+        avgRank: pickActiveAvg(t.avgRank, t.rankedInAvgRank),
+        overallAvgRank: t.avgRank,
+        rankedInAvgRank: t.rankedInAvgRank ?? null,
         targetScope: t.targetScope,
       }));
     }
 
+    const lvKey = selectedScope as LevelLabel;
     return trend
       .filter((t) => {
-        if (t.byLevel && selectedScope in t.byLevel) {
-          return t.byLevel[selectedScope] !== null && t.byLevel[selectedScope] !== undefined;
+        if (t.byLevel && lvKey in t.byLevel) {
+          return t.byLevel[lvKey] !== null && t.byLevel[lvKey] !== undefined;
         }
         return t.targetScope
           .split(',')
           .map((s) => s.trim())
-          .includes(selectedScope);
+          .includes(lvKey);
       })
       .map((t) => {
-        const lvStat = t.byLevel?.[selectedScope];
+        const lvStat = t.byLevel?.[lvKey];
+        const overallVal = lvStat ? lvStat.avgRank : null;
+        const rankedVal = lvStat ? (lvStat.rankedInAvgRank ?? null) : null;
         return {
           label: formatShortDate(t.executedAt),
           rankedInCount: lvStat ? lvStat.rankedInCount : 0,
-          avgRank: lvStat ? lvStat.avgRank : null,
+          avgRank: pickActiveAvg(overallVal, rankedVal),
+          overallAvgRank: overallVal,
+          rankedInAvgRank: rankedVal,
           targetScope: t.targetScope,
         };
       });
-  }, [trend, selectedScope]);
+  }, [trend, selectedScope, selectedCustomList, avgMetricMode]);
 
   const { visibleData, trimmedCount } = useMemo(() => {
     if (viewMode === 'auto') {
@@ -301,6 +383,13 @@ export function OverallTrendChart({
   }, [allScopeData, selectedScope, viewMode]);
 
   const scopeMeta = useMemo(() => {
+    if (selectedCustomList) {
+      return {
+        title: `マイリスト「${selectedCustomList.name}」ランクイン推移`,
+        lineColor: '#34d399',
+        totalCharts: selectedCustomList.chartIds.length,
+      };
+    }
     if (selectedScope === 'ALL') {
       return {
         title: '全体ランクイン推移（過去実行履歴）',
@@ -316,7 +405,7 @@ export function OverallTrendChart({
       lineColor,
       totalCharts: lvInfo?.totalCharts ?? null,
     };
-  }, [selectedScope, summary]);
+  }, [selectedScope, summary, selectedCustomList]);
 
   const rankAxis = useMemo(() => {
     const validRanks = visibleData
@@ -338,11 +427,19 @@ export function OverallTrendChart({
     const latest = valid[valid.length - 1];
     const prev = valid.length >= 2 ? valid[valid.length - 2] : null;
     const first = valid[0];
+    const latestPoint = visibleData[visibleData.length - 1];
     // 平均順位は数値が小さくなるほど上昇 (+表示)
     const diffFromPrev = prev !== null ? Number((prev - latest).toFixed(2)) : null;
     const diffFromFirst = valid.length >= 2 ? Number((first - latest).toFixed(2)) : null;
-    return { latest, prev, diffFromPrev, diffFromFirst };
-  }, [visibleData]);
+    const secondaryLabel =
+      avgMetricMode === 'overall101' ? 'ランクイン内平均' : '全体平均(圏外101位)';
+    const secondaryVal =
+      avgMetricMode === 'overall101'
+        ? latestPoint?.rankedInAvgRank ?? null
+        : latestPoint?.overallAvgRank ?? null;
+
+    return { latest, prev, diffFromPrev, diffFromFirst, secondaryLabel, secondaryVal };
+  }, [visibleData, avgMetricMode]);
 
   if (trend.length === 0) {
     return null;
@@ -385,7 +482,9 @@ export function OverallTrendChart({
           {latestRankStats && (
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-xs">
               <span className="text-slate-300">
-                現在の平均順位:{' '}
+                {avgMetricMode === 'overall101'
+                  ? '全体平均(圏外101位): '
+                  : 'ランクイン内平均: '}
                 <b className="font-mono text-amber-300">
                   {latestRankStats.latest.toFixed(2)}位
                 </b>
@@ -408,24 +507,48 @@ export function OverallTrendChart({
                       : '±0.00'}
                 </span>
               )}
-              {latestRankStats.diffFromFirst !== null &&
-                visibleData.length >= 3 &&
-                latestRankStats.diffFromFirst !== latestRankStats.diffFromPrev && (
-                  <span className="font-mono text-[11px] text-slate-400">
-                    （期間計{' '}
-                    {latestRankStats.diffFromFirst > 0
-                      ? `+${latestRankStats.diffFromFirst.toFixed(2)}位 上昇`
-                      : latestRankStats.diffFromFirst < 0
-                        ? `${latestRankStats.diffFromFirst.toFixed(2)}位`
-                        : '±0.00'}
-                    ）
-                  </span>
-                )}
+              {latestRankStats.secondaryVal !== null && (
+                <span className="text-[11px] text-slate-400">
+                  {latestRankStats.secondaryLabel}:{' '}
+                  <b className="font-mono text-slate-300">
+                    {latestRankStats.secondaryVal.toFixed(2)}位
+                  </b>
+                </span>
+              )}
             </div>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* 平均順位の算出基準切替（案2: 圏外101位換算 / ランクイン内のみ） */}
+          <div
+            role="group"
+            aria-label="平均順位の算出方式切替"
+            className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/80 p-1"
+          >
+            <button
+              type="button"
+              onClick={() => setAvgMetricMode('overall101')}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                avgMetricMode === 'overall101'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}
+            >
+              圏外101位換算
+            </button>
+            <button
+              type="button"
+              onClick={() => setAvgMetricMode('rankedOnly')}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                avgMetricMode === 'rankedOnly'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}
+            >
+              ランクイン内のみ
+            </button>
+          </div>
           {/* 目盛り・期間ズーム切替 */}
           <div
             role="group"
@@ -456,7 +579,7 @@ export function OverallTrendChart({
           {/* 対象レベル切替 */}
           <div
             role="tablist"
-            aria-label="推移グラフの対象レベル切替"
+            aria-label="推移グラフの対象レベル・マイリスト切替"
             className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/80 p-1"
           >
             {tabOptions.map((tab) => {
@@ -482,9 +605,46 @@ export function OverallTrendChart({
         </div>
       </div>
 
+      {/* 作成済みマイリストの推移切替バー */}
+      {customLists && customLists.length > 0 && (
+        <div className="mb-3.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-950/50 px-3 py-2">
+          <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold text-slate-400">
+            <FolderHeart className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            <span>マイリスト推移:</span>
+          </span>
+          {customLists.map((list) => {
+            const listScope: TrendScope = `list:${list.id}`;
+            const isActive = selectedScope === listScope;
+            return (
+              <button
+                key={list.id}
+                type="button"
+                onClick={() => setSelectedScope(isActive ? 'ALL' : listScope)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                  isActive
+                    ? 'bg-emerald-400 text-slate-950 shadow-sm shadow-emerald-400/20'
+                    : 'border border-slate-700/80 bg-slate-800/90 text-slate-200 hover:border-emerald-500/40 hover:bg-slate-800'
+                }`}
+              >
+                <span className="max-w-[160px] truncate">{list.name}</span>
+                <span
+                  className={`rounded px-1.5 font-mono text-[10px] ${
+                    isActive ? 'bg-black/20' : 'bg-slate-950/60 text-slate-400'
+                  }`}
+                >
+                  {list.chartIds.length}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {visibleData.length === 0 ? (
         <div className="flex h-64 items-center justify-center rounded-xl border border-slate-800/80 bg-slate-950/40 text-xs text-slate-400">
-          このレベルのブックマークレット取得履歴はまだありません。
+          {selectedCustomList
+            ? 'このリストに含まれる譜面の取得履歴がまだありません。'
+            : 'このレベルのブックマークレット取得履歴はまだありません。'}
         </div>
       ) : (
         <div className="h-64 w-full">
@@ -544,7 +704,11 @@ export function OverallTrendChart({
                 yAxisId="rank"
                 type="monotone"
                 dataKey="avgRank"
-                name="平均順位 (右軸・上が高順位)"
+                name={
+                  avgMetricMode === 'overall101'
+                    ? '全体平均順位 (圏外101位換算・右軸)'
+                    : 'ランクイン内平均順位 (右軸)'
+                }
                 stroke="#fbbf24"
                 strokeWidth={2.5}
                 strokeDasharray="4 2"

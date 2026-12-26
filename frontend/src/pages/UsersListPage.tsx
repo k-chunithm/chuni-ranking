@@ -84,7 +84,7 @@ export function UsersListPage() {
             <option value="total">TOP 100 ランクイン総数順</option>
             <option value="lv16">Lv.16 ランクイン数順</option>
             <option value="lv15p">Lv.15+ ランクイン数順</option>
-            <option value="avg_rank">平均順位が高い順</option>
+            <option value="avg_rank">全体平均順位が高い順（圏外101位換算）</option>
             <option value="updated">最終更新が新しい順</option>
           </select>
         </div>
@@ -141,7 +141,7 @@ export function UsersListPage() {
                         <div className="pt-1.5 text-xs font-bold text-slate-500">非公開</div>
                       </div>
                       <div>
-                        <div className="text-[10px] font-bold text-slate-500">平均順位</div>
+                        <div className="text-[10px] font-bold text-slate-500">全体平均</div>
                         <div className="pt-1.5 text-xs font-bold text-slate-500">非公開</div>
                       </div>
                     </div>
@@ -234,10 +234,15 @@ export function UsersListPage() {
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-bold text-slate-400">平均順位</div>
-                      <div className="pt-1 text-sm font-bold text-white">
+                      <div className="text-[10px] font-bold text-slate-400">全体平均</div>
+                      <div className="pt-0.5 text-sm font-bold text-white">
                         {u.avgRank !== null ? `${u.avgRank.toFixed(1)}位` : '--'}
                       </div>
+                      {u.rankedInAvgRank !== null && u.rankedInAvgRank !== undefined && (
+                        <div className="text-[10px] leading-tight text-slate-400">
+                          内 {u.rankedInAvgRank.toFixed(1)}位
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

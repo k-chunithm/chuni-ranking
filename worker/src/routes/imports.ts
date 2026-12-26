@@ -9,6 +9,33 @@ export const importRoutes = new Hono<{ Bindings: Env; Variables: Variables }>();
 
 const STAGING_TTL_MS = 10 * 60 * 1000; // 10分
 const BATCH_CHUNK_SIZE = 60;
+export const OUT_OF_RANK_EQUIVALENT = 101;
+
+export function computeOverallAndRankedInAvg(params: {
+  totalCharts: number;
+  rankedInCount: number;
+  rankSum: number;
+  hasAnyData: boolean;
+}): {
+  avgRank: number | null;
+  rankedInAvgRank: number | null;
+} {
+  const { totalCharts, rankedInCount, rankSum, hasAnyData } = params;
+  const rankedInAvgRank =
+    rankedInCount > 0 ? Math.round((rankSum / rankedInCount) * 100) / 100 : null;
+
+  if (!hasAnyData || totalCharts <= 0) {
+    return { avgRank: null, rankedInAvgRank };
+  }
+
+  const effectiveTotal = Math.max(totalCharts, rankedInCount);
+  const outCount = Math.max(0, effectiveTotal - rankedInCount);
+  const overall = (rankSum + outCount * OUT_OF_RANK_EQUIVALENT) / effectiveTotal;
+  return {
+    avgRank: Math.round(overall * 100) / 100,
+    rankedInAvgRank,
+  };
+}
 
 async function computePlayerHash(player: {
   playerName: string;
@@ -30,37 +57,61 @@ async function runChunkedBatch(db: D1Database, statements: D1PreparedStatement[]
 }
 
 export async function recalculateUserCachedStats(db: D1Database, username: string): Promise<void> {
-  const stats = await db
-    .prepare(
-      `SELECT
-         COUNT(CASE WHEN r.current_rank IS NOT NULL THEN 1 END) AS ranked_in_total,
-         COUNT(CASE WHEN r.current_rank IS NOT NULL AND c.level_code = 24 THEN 1 END) AS ranked_in_lv16,
-         COUNT(CASE WHEN r.current_rank IS NOT NULL AND c.level_code = 23 THEN 1 END) AS ranked_in_lv15p,
-         COUNT(CASE WHEN r.current_rank IS NOT NULL AND c.level_code = 22 THEN 1 END) AS ranked_in_lv15,
-         COUNT(CASE WHEN r.current_rank IS NOT NULL AND r.current_rank <= 10 THEN 1 END) AS top10_total,
-         COUNT(CASE WHEN r.current_rank = 1 THEN 1 END) AS top1_total,
-         AVG(CASE WHEN r.current_rank IS NOT NULL THEN r.current_rank END) AS avg_rank
-       FROM user_latest_records r
-       JOIN charts c ON c.id = r.chart_id
-       WHERE r.username = ? AND c.is_target = 1`
-    )
-    .bind(username)
-    .first<{
-      ranked_in_total: number;
-      ranked_in_lv16: number;
-      ranked_in_lv15p: number;
-      ranked_in_lv15: number;
-      top10_total: number;
-      top1_total: number;
-      avg_rank: number | null;
-    }>();
+  const [totalChartsRow, stats, latestSession] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total_charts
+         FROM charts c
+         JOIN songs s ON s.idx = c.song_idx
+         WHERE c.is_target = 1 AND s.is_deleted = 0`
+      )
+      .first<{ total_charts: number }>(),
+    db
+      .prepare(
+        `SELECT
+           COUNT(r.chart_id) AS recorded_total,
+           COUNT(CASE WHEN r.current_rank IS NOT NULL THEN 1 END) AS ranked_in_total,
+           COUNT(CASE WHEN r.current_rank IS NOT NULL AND c.level_code = 24 THEN 1 END) AS ranked_in_lv16,
+           COUNT(CASE WHEN r.current_rank IS NOT NULL AND c.level_code = 23 THEN 1 END) AS ranked_in_lv15p,
+           COUNT(CASE WHEN r.current_rank IS NOT NULL AND c.level_code = 22 THEN 1 END) AS ranked_in_lv15,
+           COUNT(CASE WHEN r.current_rank IS NOT NULL AND r.current_rank <= 10 THEN 1 END) AS top10_total,
+           COUNT(CASE WHEN r.current_rank = 1 THEN 1 END) AS top1_total,
+           COALESCE(SUM(CASE WHEN r.current_rank IS NOT NULL THEN r.current_rank ELSE 0 END), 0) AS rank_sum
+         FROM user_latest_records r
+         JOIN charts c ON c.id = r.chart_id
+         JOIN songs s ON s.idx = c.song_idx
+         WHERE r.username = ? AND c.is_target = 1 AND s.is_deleted = 0`
+      )
+      .bind(username)
+      .first<{
+        recorded_total: number;
+        ranked_in_total: number;
+        ranked_in_lv16: number;
+        ranked_in_lv15p: number;
+        ranked_in_lv15: number;
+        top10_total: number;
+        top1_total: number;
+        rank_sum: number;
+      }>(),
+    db
+      .prepare(
+        'SELECT executed_at FROM import_sessions WHERE username = ? ORDER BY executed_at DESC LIMIT 1'
+      )
+      .bind(username)
+      .first<{ executed_at: string }>(),
+  ]);
 
-  const latestSession = await db
-    .prepare(
-      'SELECT executed_at FROM import_sessions WHERE username = ? ORDER BY executed_at DESC LIMIT 1'
-    )
-    .bind(username)
-    .first<{ executed_at: string }>();
+  const totalCharts = totalChartsRow?.total_charts ?? 0;
+  const rankedInTotal = stats?.ranked_in_total ?? 0;
+  const rankSum = stats?.rank_sum ?? 0;
+  const hasAnyData = Boolean(latestSession?.executed_at) || (stats?.recorded_total ?? 0) > 0;
+
+  const { avgRank } = computeOverallAndRankedInAvg({
+    totalCharts,
+    rankedInCount: rankedInTotal,
+    rankSum,
+    hasAnyData,
+  });
 
   await db
     .prepare(
@@ -76,15 +127,13 @@ export async function recalculateUserCachedStats(db: D1Database, username: strin
        WHERE username = ?`
     )
     .bind(
-      stats?.ranked_in_total ?? 0,
+      rankedInTotal,
       stats?.ranked_in_lv16 ?? 0,
       stats?.ranked_in_lv15p ?? 0,
       stats?.ranked_in_lv15 ?? 0,
       stats?.top10_total ?? 0,
       stats?.top1_total ?? 0,
-      stats?.avg_rank !== null && stats?.avg_rank !== undefined
-        ? Math.round(stats.avg_rank * 100) / 100
-        : null,
+      avgRank,
       latestSession?.executed_at ?? null,
       username
     )
