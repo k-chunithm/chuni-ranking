@@ -24,6 +24,48 @@ const LEGACY_OVERLAY_ID = 'chuni-rank-tracker-overlay';
 
 const GENRE_CACHE_STORAGE_KEY = 'chuni_rk_genre_cache_v1';
 const STRATEGY_HINT_STORAGE_KEY = 'chuni_rk_strategy_v1';
+const HTTP_LATENCY_STORAGE_KEY = 'chuni_rk_http_ms_v1';
+
+interface LevelEstimateCount {
+  total: number;
+  played: number | null;
+  lockedTop1: number;
+}
+
+interface SkipHintsApiResponse {
+  lockedTop1Charts?: string[];
+  levelCounts?: Partial<Record<ParsedLevelLabel, LevelEstimateCount>>;
+}
+
+function loadMeasuredHttpMs(): number {
+  try {
+    const raw = Number(localStorage.getItem(HTTP_LATENCY_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= 120 && raw <= 800) {
+      return Math.round(raw);
+    }
+  } catch {
+    // 無視
+  }
+  return 250;
+}
+
+function saveMeasuredHttpMs(ms: number): void {
+  if (!Number.isFinite(ms)) return;
+  const clamped = Math.max(120, Math.min(800, Math.round(ms)));
+  try {
+    localStorage.setItem(HTTP_LATENCY_STORAGE_KEY, String(clamped));
+  } catch {
+    // 無視
+  }
+}
+
+function formatDurationSec(sec: number): string {
+  const s = Math.max(1, Math.round(sec));
+  if (s < 60) return `${s}秒`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem === 0 ? `${m}分` : `${m}分${rem}秒`;
+}
 
 interface FetchedDocMeta {
   doc: Document;
@@ -250,13 +292,21 @@ async function runBookmarklet(): Promise<void> {
             </label>
           </div>
 
-          <div style="background:#1e293b;border-radius:12px;padding:12px 14px;margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="background:#1e293b;border-radius:12px;padding:12px 14px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <span style="font-size:12px;font-weight:700;color:#94a3b8;">リクエスト間隔</span>
             <select data-el="delay" style="background:#0f172a;color:#f8fafc;border:1px solid #475569;border-radius:8px;padding:6px 10px;font-size:13px;">
-              <option value="100" selected>高速・標準 (100ms / 推奨)</option>
-              <option value="250">中速 (250ms)</option>
-              <option value="450">低速・安全 (450ms)</option>
+              <option value="50" selected>高速・標準（50ms / 推奨）</option>
+              <option value="100">中速（100ms）</option>
+              <option value="200">低速・安全（200ms）</option>
             </select>
+          </div>
+
+          <div data-el="estimate-box" style="background:rgba(14,165,233,0.10);border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:11px 14px;margin-bottom:16px;">
+            <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:700;color:#bae6fd;">おおよその所要時間</span>
+              <span data-el="estimate-time" style="font-size:15px;font-weight:800;color:#38bdf8;">計算中...</span>
+            </div>
+            <div data-el="estimate-detail" style="font-size:11px;color:#94a3b8;margin-top:4px;line-height:1.45;"></div>
           </div>
 
           <div style="display:flex;gap:10px;">
@@ -323,12 +373,131 @@ async function runBookmarklet(): Promise<void> {
     }
   });
 
+  // 設定画面での所要時間見積もりロジック（対象レベル・理論値スキップ・リクエスト間隔と連動）
+  const levelEstimateCounts: Record<ParsedLevelLabel, LevelEstimateCount> = {
+    '16': { total: 1, played: null, lockedTop1: 0 },
+    '15+': { total: 37, played: null, lockedTop1: 0 },
+    '15': { total: 186, played: null, lockedTop1: 0 },
+  };
+  let prefetchedLockedTop1Set: Set<string> | null = null;
+  let prefetchedForPlayerName: string | null = null;
+  const hasCachedGenreInit = Boolean(loadGenreCache()?.region);
+  const measuredHttpMs = loadMeasuredHttpMs();
+
+  const updateEstimateDisplay = () => {
+    const estTimeEl = q('estimate-time');
+    const estDetailEl = q('estimate-detail');
+    const startBtnEl = q<HTMLButtonElement>('start-btn');
+    if (!estTimeEl || !estDetailEl) return;
+
+    const picked: ParsedLevelLabel[] = [];
+    if (q<HTMLInputElement>('lv-16')?.checked) picked.push('16');
+    if (q<HTMLInputElement>('lv-15p')?.checked) picked.push('15+');
+    if (q<HTMLInputElement>('lv-15')?.checked) picked.push('15');
+
+    if (picked.length === 0) {
+      estTimeEl.textContent = '--';
+      estDetailEl.textContent = '取得対象レベルを1つ以上選択してください。';
+      if (startBtnEl) startBtnEl.style.opacity = '0.5';
+      return;
+    }
+    if (startBtnEl) startBtnEl.style.opacity = '1';
+
+    const skipTop1 = Boolean(q<HTMLInputElement>('skip-top1')?.checked);
+    const selectedDelay = Number(q<HTMLSelectElement>('delay')?.value || 50);
+
+    let targetCharts = 0;
+    let skippedCharts = 0;
+    let hasPlayedData = false;
+
+    for (const lv of picked) {
+      const info = levelEstimateCounts[lv];
+      const baseCount = info.played !== null ? info.played : info.total;
+      if (info.played !== null) hasPlayedData = true;
+      const skipCnt = skipTop1 ? Math.min(baseCount, info.lockedTop1) : 0;
+      targetCharts += Math.max(0, baseCount - skipCnt);
+      skippedCharts += skipCnt;
+    }
+
+    // 初期一覧取得 + (キャッシュ無しの初回のみジャンルスキャン) + 1譜面あたり通信時間 + ウェイト間隔
+    const setupSec =
+      1.2 +
+      picked.length * (0.35 + Math.min(selectedDelay, 100) / 1000) +
+      (hasCachedGenreInit ? 0 : 3.2);
+
+    const lowPerChartMs = Math.max(150, Math.round(measuredHttpMs * 0.85)) + selectedDelay;
+    const highPerChartMs = Math.round(measuredHttpMs * 1.25) + selectedDelay;
+
+    const minSec = Math.max(2, Math.round(setupSec + (targetCharts * lowPerChartMs) / 1000));
+    const maxSec = Math.max(
+      minSec + 2,
+      Math.round(setupSec + 1.5 + (targetCharts * highPerChartMs) / 1000)
+    );
+
+    if (targetCharts === 0) {
+      estTimeEl.textContent = '約 2〜4秒';
+    } else {
+      estTimeEl.textContent = `約 ${formatDurationSec(minSec)}〜${formatDurationSec(maxSec)}`;
+    }
+
+    const detailParts: string[] = [
+      hasPlayedData
+        ? `通信予定: 約 ${targetCharts} 譜面`
+        : `通信予定: 最大 ${targetCharts} 譜面（未プレイ曲は自動除外）`,
+    ];
+    if (skippedCharts > 0) {
+      detailParts.push(`理論値1位スキップ: ${skippedCharts} 譜面`);
+    }
+    detailParts.push(`間隔: ${selectedDelay}ms`);
+    estDetailEl.textContent = detailParts.join(' / ');
+  };
+
+  for (const ctrlName of ['lv-16', 'lv-15p', 'lv-15', 'skip-top1', 'delay']) {
+    q(ctrlName)?.addEventListener('change', updateEstimateDisplay);
+  }
+  updateEstimateDisplay();
+
+  // モーダル表示直後にバックグラウンドでプレイヤー別スキップ数・譜面数を取得し見積もり精度を更新
+  const initialHomeCheck = parseHomeDoc(document);
+  const initialHintPlayer =
+    initialHomeCheck.isLoggedIn && initialHomeCheck.playerName
+      ? initialHomeCheck.playerName
+      : null;
+
+  void fetch(`${apiBase.replace(/\/$/, '')}/api/v1/imports/skip-hints`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(
+      initialHintPlayer ? { player: { playerName: initialHintPlayer } } : {}
+    ),
+  })
+    .then((r) => (r.ok ? (r.json() as Promise<SkipHintsApiResponse>) : null))
+    .then((data) => {
+      if (!data) return;
+      if (data.levelCounts) {
+        for (const lv of ['16', '15+', '15'] as const) {
+          const incoming = data.levelCounts[lv];
+          if (incoming) {
+            levelEstimateCounts[lv] = incoming;
+          }
+        }
+      }
+      if (initialHintPlayer && Array.isArray(data.lockedTop1Charts)) {
+        prefetchedLockedTop1Set = new Set(data.lockedTop1Charts);
+        prefetchedForPlayerName = initialHintPlayer;
+      }
+      updateEstimateDisplay();
+    })
+    .catch(() => {
+      // 通信失敗時はデフォルト概算値のまま継続
+    });
+
   q('start-btn')?.addEventListener('click', async () => {
     const lv16 = q<HTMLInputElement>('lv-16')?.checked;
     const lv15p = q<HTMLInputElement>('lv-15p')?.checked;
     const lv15 = q<HTMLInputElement>('lv-15')?.checked;
     const skipLockedTop1Enabled = Boolean(q<HTMLInputElement>('skip-top1')?.checked);
-    const delayMs = Number(q<HTMLSelectElement>('delay')?.value || 100);
+    const delayMs = Number(q<HTMLSelectElement>('delay')?.value || 50);
 
     const selectedLevels: Array<{ code: number; label: ParsedLevelLabel }> = [];
     if (lv16) selectedLevels.push({ code: 24, label: '16' });
@@ -369,23 +538,25 @@ async function runBookmarklet(): Promise<void> {
         );
       }
 
-      // Step 2: CSRF トークンの取得 ＆ 理論値1位確定済みスキップ対象リストを並列取得
-      const skipHintsPromise: Promise<Set<string>> = skipLockedTop1Enabled
-        ? fetch(`${apiBase.replace(/\/$/, '')}/api/v1/imports/skip-hints`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              player: { playerName: homeProfile.playerName },
-            }),
-          })
-            .then((r) =>
-              r.ok
-                ? (r.json() as Promise<{ lockedTop1Charts?: string[] }>)
-                : { lockedTop1Charts: [] }
-            )
-            .then((d) => new Set(d.lockedTop1Charts || []))
-            .catch(() => new Set<string>())
-        : Promise.resolve(new Set<string>());
+      // Step 2: CSRF トークンの取得 ＆ 理論値1位確定済みスキップ対象リストを並列取得（設定画面で取得済なら再利用）
+      const skipHintsPromise: Promise<Set<string>> = !skipLockedTop1Enabled
+        ? Promise.resolve(new Set<string>())
+        : prefetchedLockedTop1Set && prefetchedForPlayerName === homeProfile.playerName
+          ? Promise.resolve(prefetchedLockedTop1Set)
+          : fetch(`${apiBase.replace(/\/$/, '')}/api/v1/imports/skip-hints`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                player: { playerName: homeProfile.playerName },
+              }),
+            })
+              .then((r) =>
+                r.ok
+                  ? (r.json() as Promise<SkipHintsApiResponse>)
+                  : { lockedTop1Charts: [] }
+              )
+              .then((d) => new Set(d.lockedTop1Charts || []))
+              .catch(() => new Set<string>());
 
       let token = extractTokenFromDoc(document) || homeProfile.token || '';
       if (!token) {
@@ -418,7 +589,7 @@ async function runBookmarklet(): Promise<void> {
         if (parsedList.token) token = parsedList.token;
         allCharts.push(...parsedList.charts);
         if (li < selectedLevels.length - 1) {
-          await sleep(100);
+          await sleep(Math.min(delayMs, 100));
         }
       }
 
@@ -1050,7 +1221,7 @@ async function runBookmarklet(): Promise<void> {
         } else {
           const estSec = Math.max(
             1,
-            Math.ceil((chartsToFetch.length * (delayMs + 200)) / 1000)
+            Math.ceil((chartsToFetch.length * (delayMs + measuredHttpMs)) / 1000)
           );
           etaLabel.textContent = `残り約 ${estSec} 秒`;
         }
@@ -1096,6 +1267,12 @@ async function runBookmarklet(): Promise<void> {
       if (abortRequested) return;
 
       const fetchedDoneCount = collectedRecords.filter((r) => r.rankingFetched).length;
+      if (fetchedDoneCount >= 5) {
+        const totalElapsedMs = Date.now() - startTime;
+        const totalSleptMs = Math.max(0, fetchedDoneCount - 1) * delayMs;
+        const observedHttpMs = (totalElapsedMs - totalSleptMs) / fetchedDoneCount;
+        saveMeasuredHttpMs(observedHttpMs);
+      }
       barEl.style.width = '100%';
       countLabel.textContent = `完了 (${fetchedDoneCount} / ${chartsToFetch.length}${skipSuffix})`;
       etaLabel.textContent = '送信中...';

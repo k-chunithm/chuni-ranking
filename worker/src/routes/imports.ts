@@ -92,21 +92,69 @@ export async function recalculateUserCachedStats(db: D1Database, username: strin
 }
 
 const SkipHintsRequestSchema = z.object({
-  player: z.object({
-    playerName: z.string().min(1).max(64),
-    friendCode: z.string().max(32).nullable().optional(),
-  }),
+  player: z
+    .object({
+      playerName: z.string().min(1).max(64),
+      friendCode: z.string().max(32).nullable().optional(),
+    })
+    .optional(),
 });
+
+interface LevelCountHint {
+  total: number;
+  played: number | null;
+  lockedTop1: number;
+}
 
 /**
  * POST /api/v1/imports/skip-hints
- * ブックマークレット開始時に、既に「理論値(1,010,000)かつ1位」として記録済みの譜面キー一覧を返す
+ * ブックマークレット開始・設定画面表示時に、既に「理論値(1,010,000)かつ1位」として記録済みの譜面キー一覧と
+ * レベル別の譜面数（推定所要時間の算出用）を返す
  */
 importRoutes.post('/skip-hints', async (c) => {
   const body = await c.req.json().catch(() => null);
-  const parsed = SkipHintsRequestSchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json({ lockedTop1Charts: [] });
+  const parsed = SkipHintsRequestSchema.safeParse(body || {});
+
+  // レベル別の対象譜面総数を取得（DB未同期時は現行譜面数の概算値にフォールバック）
+  const fallbackTotals: Record<'16' | '15+' | '15', number> = {
+    '16': 1,
+    '15+': 37,
+    '15': 186,
+  };
+  const levelCounts: Record<'16' | '15+' | '15', LevelCountHint> = {
+    '16': { total: fallbackTotals['16'], played: null, lockedTop1: 0 },
+    '15+': { total: fallbackTotals['15+'], played: null, lockedTop1: 0 },
+    '15': { total: fallbackTotals['15'], played: null, lockedTop1: 0 },
+  };
+
+  const chartTotalsRes = await c.env.DB.prepare(
+    `SELECT c.level_label, COUNT(*) AS cnt
+     FROM charts c
+     JOIN songs s ON s.idx = c.song_idx
+     WHERE c.is_target = 1 AND s.is_deleted = 0
+     GROUP BY c.level_label`
+  ).all<{ level_label: string; cnt: number }>();
+
+  const dbTotals = chartTotalsRes.results || [];
+  if (dbTotals.length > 0) {
+    levelCounts['16'].total = 0;
+    levelCounts['15+'].total = 0;
+    levelCounts['15'].total = 0;
+    for (const row of dbTotals) {
+      if (row.level_label === '16' || row.level_label === '15+' || row.level_label === '15') {
+        levelCounts[row.level_label].total = row.cnt;
+      }
+    }
+    // 一部レベルのみ過去インポートされてマスタ未同期だった場合は最低限フォールバック値を維持
+    for (const lv of ['16', '15+', '15'] as const) {
+      if (levelCounts[lv].total === 0) {
+        levelCounts[lv].total = fallbackTotals[lv];
+      }
+    }
+  }
+
+  if (!parsed.success || !parsed.data.player) {
+    return c.json({ lockedTop1Charts: [], levelCounts });
   }
 
   const playerHash = await computePlayerHash(parsed.data.player);
@@ -118,13 +166,33 @@ importRoutes.post('/skip-hints', async (c) => {
 
   const usernames = (matchedUsers.results || []).map((u) => u.username);
   if (usernames.length === 0) {
-    return c.json({ lockedTop1Charts: [] });
+    return c.json({ lockedTop1Charts: [], levelCounts });
+  }
+
+  // プレイ済み譜面数の目安（先頭一致ユーザー）
+  const playedRows = await c.env.DB.prepare(
+    `SELECT c.level_label, COUNT(*) AS cnt
+     FROM user_latest_records r
+     JOIN charts c ON c.id = r.chart_id
+     WHERE r.username = ? AND r.high_score > 0 AND c.is_target = 1
+     GROUP BY c.level_label`
+  )
+    .bind(usernames[0])
+    .all<{ level_label: string; cnt: number }>();
+
+  for (const row of playedRows.results || []) {
+    if (row.level_label === '16' || row.level_label === '15+' || row.level_label === '15') {
+      levelCounts[row.level_label].played = row.cnt;
+      if (row.cnt > levelCounts[row.level_label].total) {
+        levelCounts[row.level_label].total = row.cnt;
+      }
+    }
   }
 
   // 同名プレイヤーが複数アカウント存在する稀なケースでも誤スキップしないよう積集合(全員が1位記録済の譜面のみ)をとる
   const placeholders = usernames.map(() => '?').join(', ');
   const rows = await c.env.DB.prepare(
-    `SELECT r.username, c.song_idx, c.difficulty
+    `SELECT r.username, c.song_idx, c.difficulty, c.level_label
      FROM user_latest_records r
      JOIN charts c ON c.id = r.chart_id
      WHERE r.username IN (${placeholders})
@@ -133,22 +201,33 @@ importRoutes.post('/skip-hints', async (c) => {
        AND c.is_target = 1`
   )
     .bind(...usernames)
-    .all<{ username: string; song_idx: number; difficulty: string }>();
+    .all<{ username: string; song_idx: number; difficulty: string; level_label: string }>();
 
-  const countByKey = new Map<string, number>();
+  const countByKey = new Map<string, { cnt: number; levelLabel: string }>();
   for (const row of rows.results || []) {
     const key = `${row.song_idx}:${row.difficulty}`;
-    countByKey.set(key, (countByKey.get(key) || 0) + 1);
+    const prev = countByKey.get(key);
+    countByKey.set(key, {
+      cnt: (prev?.cnt || 0) + 1,
+      levelLabel: row.level_label,
+    });
   }
 
   const lockedTop1Charts: string[] = [];
-  for (const [key, cnt] of countByKey.entries()) {
-    if (cnt === usernames.length) {
+  for (const [key, meta] of countByKey.entries()) {
+    if (meta.cnt === usernames.length) {
       lockedTop1Charts.push(key);
+      if (
+        meta.levelLabel === '16' ||
+        meta.levelLabel === '15+' ||
+        meta.levelLabel === '15'
+      ) {
+        levelCounts[meta.levelLabel].lockedTop1++;
+      }
     }
   }
 
-  return c.json({ lockedTop1Charts });
+  return c.json({ lockedTop1Charts, levelCounts });
 });
 
 /**
