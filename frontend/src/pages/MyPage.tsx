@@ -3,11 +3,16 @@ import { Link, Navigate } from 'react-router-dom';
 import { Bookmark, Globe, History, Lock, RefreshCw, Share2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import type { ChartRankingRecord, UserDashboardResponse } from '../lib/types';
+import type {
+  ChartRankingRecord,
+  UserChartList,
+  UserDashboardResponse,
+} from '../lib/types';
 import { SummaryCards } from '../components/SummaryCards';
 import { OverallTrendChart } from '../components/OverallTrendChart';
 import { RankingTable } from '../components/RankingTable';
 import { ChartHistoryDialog } from '../components/ChartHistoryDialog';
+import { ChartListEditorDialog } from '../components/ChartListEditorDialog';
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return '未取得';
@@ -32,16 +37,23 @@ export function MyPage() {
   const [error, setError] = useState<string | null>(null);
   const [selectedChart, setSelectedChart] = useState<ChartRankingRecord | null>(null);
 
+  const [chartLists, setChartLists] = useState<UserChartList[]>([]);
+  const [selectedListId, setSelectedListId] = useState<string | null>(null);
+  const [listEditorOpen, setListEditorOpen] = useState(false);
+  const [editingList, setEditingList] = useState<UserChartList | null>(null);
+
   const loadData = useCallback(async (username: string) => {
     setLoading(true);
     setError(null);
     try {
-      const [dashRes, recRes] = await Promise.all([
+      const [dashRes, recRes, listsRes] = await Promise.all([
         api.getUserDashboard(username),
         api.getUserRecords(username),
+        api.getUserChartLists(username).catch(() => ({ lists: [] as UserChartList[] })),
       ]);
       setDashboard(dashRes);
       setRecords(recRes.records);
+      setChartLists(listsRes.lists);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'データの読み込みに失敗しました');
     } finally {
@@ -79,6 +91,27 @@ export function MyPage() {
     await navigator.clipboard.writeText(shareUrl);
     setCopiedShare(true);
     setTimeout(() => setCopiedShare(false), 2000);
+  };
+
+  const handleSaveChartList = async (
+    input: { name: string; chartIds: number[] },
+    listId: string | null
+  ) => {
+    if (listId) {
+      const res = await api.updateUserChartList(user.username, listId, input);
+      setChartLists((prev) => prev.map((l) => (l.id === listId ? res.list : l)));
+      setSelectedListId(res.list.id);
+    } else {
+      const res = await api.createUserChartList(user.username, input);
+      setChartLists((prev) => [...prev, res.list]);
+      setSelectedListId(res.list.id);
+    }
+  };
+
+  const handleDeleteChartList = async (listId: string) => {
+    await api.deleteUserChartList(user.username, listId);
+    setChartLists((prev) => prev.filter((l) => l.id !== listId));
+    setSelectedListId((prev) => (prev === listId ? null : prev));
   };
 
   return (
@@ -203,7 +236,21 @@ export function MyPage() {
 
           <SummaryCards summary={dashboard.summary} />
           <OverallTrendChart trend={dashboard.trend} summary={dashboard.summary} />
-          <RankingTable records={records} onSelectChart={setSelectedChart} />
+          <RankingTable
+            records={records}
+            onSelectChart={setSelectedChart}
+            customLists={chartLists}
+            selectedListId={selectedListId}
+            onSelectList={setSelectedListId}
+            onCreateList={() => {
+              setEditingList(null);
+              setListEditorOpen(true);
+            }}
+            onEditList={(list) => {
+              setEditingList(list);
+              setListEditorOpen(true);
+            }}
+          />
         </>
       ) : null}
 
@@ -211,6 +258,15 @@ export function MyPage() {
         username={user.username}
         selectedChart={selectedChart}
         onClose={() => setSelectedChart(null)}
+      />
+
+      <ChartListEditorDialog
+        open={listEditorOpen}
+        editingList={editingList}
+        records={records}
+        onSave={handleSaveChartList}
+        onDelete={handleDeleteChartList}
+        onClose={() => setListEditorOpen(false)}
       />
     </div>
   );

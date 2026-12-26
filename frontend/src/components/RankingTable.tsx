@@ -1,7 +1,21 @@
 import { useId, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, LineChart as LineChartIcon, Search } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  FolderHeart,
+  LineChart as LineChartIcon,
+  Pencil,
+  Plus,
+  Search,
+} from 'lucide-react';
 import { getJacketUrl } from '../lib/api';
-import type { ChartRankingRecord, Difficulty, LevelLabel } from '../lib/types';
+import type {
+  ChartRankingRecord,
+  Difficulty,
+  LevelLabel,
+  UserChartList,
+} from '../lib/types';
 
 type SortColumn =
   | 'rank'
@@ -154,9 +168,19 @@ function renderCompactStatusSub(rec: ChartRankingRecord) {
 export function RankingTable({
   records,
   onSelectChart,
+  customLists,
+  selectedListId = null,
+  onSelectList,
+  onCreateList,
+  onEditList,
 }: {
   records: ChartRankingRecord[];
   onSelectChart: (chart: ChartRankingRecord) => void;
+  customLists?: UserChartList[];
+  selectedListId?: string | null;
+  onSelectList?: (listId: string | null) => void;
+  onCreateList?: () => void;
+  onEditList?: (list: UserChartList) => void;
 }) {
   const captionId = useId();
   const [searchQuery, setSearchQuery] = useState('');
@@ -190,14 +214,28 @@ export function RankingTable({
     return true;
   };
 
+  const activeCustomList = useMemo(
+    () =>
+      selectedListId && customLists
+        ? customLists.find((l) => l.id === selectedListId) ?? null
+        : null,
+    [customLists, selectedListId]
+  );
+
+  const listScopedRecords = useMemo(() => {
+    if (!activeCustomList) return records;
+    const idSet = new Set(activeCustomList.chartIds);
+    return records.filter((r) => idSet.has(r.chartId));
+  }, [records, activeCustomList]);
+
   const totalForCurrentRankFilterAllLevels = useMemo(
-    () => records.filter((r) => matchesRankFilter(r, rankFilter)).length,
-    [records, rankFilter]
+    () => listScopedRecords.filter((r) => matchesRankFilter(r, rankFilter)).length,
+    [listScopedRecords, rankFilter]
   );
 
   const baseMatched = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return records.filter((r) => {
+    return listScopedRecords.filter((r) => {
       if (levelFilter !== 'ALL' && r.levelLabel !== levelFilter) return false;
       if (diffFilter !== 'ALL' && r.difficulty !== diffFilter) return false;
       if (q) {
@@ -207,7 +245,7 @@ export function RankingTable({
       }
       return true;
     });
-  }, [records, searchQuery, levelFilter, diffFilter]);
+  }, [listScopedRecords, searchQuery, levelFilter, diffFilter]);
 
   const scopeCounts = useMemo(() => {
     let outTop10 = 0;
@@ -359,6 +397,86 @@ export function RankingTable({
     <section className="space-y-3 sm:space-y-4">
       {/* フィルタバー */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 sm:p-4 space-y-3">
+        {/* マイリスト選択・作成バー (マイページ利用時) */}
+        {customLists !== undefined && onSelectList && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 inline-flex items-center gap-1 text-xs font-bold text-slate-400">
+                <FolderHeart className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                <span>リスト:</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => onSelectList(null)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                  activeCustomList === null
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                <span>全譜面</span>
+                <span
+                  className={`rounded px-1.5 font-mono text-[11px] ${
+                    activeCustomList === null ? 'bg-black/20' : 'bg-slate-950/60 text-slate-400'
+                  }`}
+                >
+                  {records.length}
+                </span>
+              </button>
+
+              {customLists.map((list) => {
+                const isSelected = activeCustomList?.id === list.id;
+                return (
+                  <button
+                    key={list.id}
+                    type="button"
+                    onClick={() => onSelectList(isSelected ? null : list.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      isSelected
+                        ? 'bg-emerald-400 text-slate-950 shadow-sm shadow-emerald-400/20'
+                        : 'border border-slate-700/80 bg-slate-800/90 text-slate-200 hover:border-emerald-500/40 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="max-w-[150px] truncate">{list.name}</span>
+                    <span
+                      className={`rounded px-1.5 font-mono text-[11px] ${
+                        isSelected ? 'bg-black/20' : 'bg-slate-950/60 text-slate-400'
+                      }`}
+                    >
+                      {list.chartIds.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeCustomList && onEditList && (
+                <button
+                  type="button"
+                  onClick={() => onEditList(activeCustomList)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/25"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>リストの曲を編集</span>
+                </button>
+              )}
+
+              {onCreateList && (
+                <button
+                  type="button"
+                  onClick={onCreateList}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-bold text-sky-300 transition hover:bg-sky-500/20"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>リスト作成</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
           <div className="relative min-w-[200px] flex-1">
             <label htmlFor="song-search-input" className="sr-only">
@@ -603,7 +721,42 @@ export function RankingTable({
             {filteredAndSorted.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-4 py-12 text-center text-slate-400">
-                  {rankFilter !== 'ALL' && levelFilter !== 'ALL' ? (
+                  {activeCustomList && activeCustomList.chartIds.length === 0 ? (
+                    <div className="space-y-3">
+                      <p>
+                        リスト「<b className="text-white">{activeCustomList.name}</b>」にはまだ曲が追加されていません。
+                      </p>
+                      {onEditList && (
+                        <button
+                          type="button"
+                          onClick={() => onEditList(activeCustomList)}
+                          className="rounded-xl bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-200 transition hover:bg-emerald-500/30"
+                        >
+                          このリストに曲を追加する
+                        </button>
+                      )}
+                    </div>
+                  ) : activeCustomList &&
+                    listScopedRecords.length > 0 &&
+                    (searchQuery || levelFilter !== 'ALL' || diffFilter !== 'ALL' || rankFilter !== 'ALL') ? (
+                    <div className="space-y-3">
+                      <p>
+                        リスト「<b className="text-white">{activeCustomList.name}</b>」内に現在の絞り込み条件に一致する譜面がありません。
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setLevelFilter('ALL');
+                          setDiffFilter('ALL');
+                          setRankFilter('ALL');
+                        }}
+                        className="rounded-xl bg-sky-500/20 px-4 py-2 text-xs font-bold text-sky-200 transition hover:bg-sky-500/30"
+                      >
+                        絞り込みを解除してリスト内の全 {listScopedRecords.length} 譜面を表示する
+                      </button>
+                    </div>
+                  ) : rankFilter !== 'ALL' && levelFilter !== 'ALL' ? (
                     <div className="space-y-3">
                       <p>
                         選択中の <b className="text-white">Lv.{levelFilter}</b> には{' '}

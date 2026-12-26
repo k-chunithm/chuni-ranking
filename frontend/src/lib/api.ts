@@ -7,6 +7,7 @@ import type {
   PublicUserListItem,
   SessionComparisonItem,
   StagingPreviewResponse,
+  UserChartList,
   UserDashboardResponse,
 } from './types';
 
@@ -202,6 +203,43 @@ export const api = {
   deleteSession(username: string, sessionId: string) {
     return apiFetch<{ success: boolean }>(
       `/api/v1/users/${encodeURIComponent(username)}/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  getUserChartLists(username: string) {
+    return apiFetch<{ lists: UserChartList[] }>(
+      `/api/v1/users/${encodeURIComponent(username)}/lists`
+    );
+  },
+
+  createUserChartList(username: string, input: { name: string; chartIds: number[] }) {
+    return apiFetch<{ list: UserChartList }>(
+      `/api/v1/users/${encodeURIComponent(username)}/lists`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  updateUserChartList(
+    username: string,
+    listId: string,
+    input: { name: string; chartIds: number[] }
+  ) {
+    return apiFetch<{ list: UserChartList }>(
+      `/api/v1/users/${encodeURIComponent(username)}/lists/${encodeURIComponent(listId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteUserChartList(username: string, listId: string) {
+    return apiFetch<{ success: boolean }>(
+      `/api/v1/users/${encodeURIComponent(username)}/lists/${encodeURIComponent(listId)}`,
       { method: 'DELETE' }
     );
   },

@@ -254,3 +254,11 @@ export interface SessionComparisonItem {
   scoreDiff: number | null;
   changeType: 'NEW_IN' | 'DROPPED_OUT' | 'UP' | 'DOWN' | 'KEEP';
 }
+
+export interface UserChartList {
+  id: string;
+  name: string;
+  chartIds: number[];
+  createdAt: string;
+  updatedAt: string;
+}

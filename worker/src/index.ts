@@ -50,7 +50,7 @@ app.use('*', async (c, next) => {
       }
       return allowedList[0] || '';
     },
-    allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization', 'X-Site-Access-Token'],
   })(c, next);
 });

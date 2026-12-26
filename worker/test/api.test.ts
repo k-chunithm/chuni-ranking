@@ -997,4 +997,119 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
       fetchSpy.mockRestore();
     }
   });
+
+  it('マイページのカスタム譜面リストの作成・取得・曲更新・削除および権限制御が正しく動作する', async () => {
+    const regOwner = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'list_owner',
+        password: 'password1234',
+        displayName: 'リスト作成者',
+        isPublic: true,
+      }),
+    });
+    const { token: ownerToken } = (await regOwner.json()) as { token: string };
+
+    const regOther = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'list_other',
+        password: 'password1234',
+        displayName: '別ユーザー',
+        isPublic: true,
+      }),
+    });
+    const { token: otherToken } = (await regOther.json()) as { token: string };
+
+    // 1. リスト作成（重複 chartId は自動で一意化される）
+    const createRes = await req('/api/v1/users/list_owner/lists', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+      },
+      body: JSON.stringify({
+        name: '全国1位狙い',
+        chartIds: [12, 34, 12, 56],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { list: createdList } = (await createRes.json()) as {
+      list: { id: string; name: string; chartIds: number[] };
+    };
+    expect(createdList.name).toBe('全国1位狙い');
+    expect(createdList.chartIds).toEqual([12, 34, 56]);
+
+    // 2. 他ユーザーからの作成・編集・削除は 403 で拒否されること
+    const forbiddenUpdate = await req(
+      `/api/v1/users/list_owner/lists/${createdList.id}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${otherToken}`,
+        },
+        body: JSON.stringify({ name: '勝手に改名', chartIds: [1] }),
+      }
+    );
+    expect(forbiddenUpdate.status).toBe(403);
+
+    const forbiddenDelete = await req(
+      `/api/v1/users/list_owner/lists/${createdList.id}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${otherToken}` },
+      }
+    );
+    expect(forbiddenDelete.status).toBe(403);
+
+    // 3. 本人によるリスト名・登録曲の更新
+    const updateRes = await req(
+      `/api/v1/users/list_owner/lists/${createdList.id}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({
+          name: 'TOP10目標リスト',
+          chartIds: [34, 78],
+        }),
+      }
+    );
+    expect(updateRes.status).toBe(200);
+
+    const getRes = await req('/api/v1/users/list_owner/lists', {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    expect(getRes.status).toBe(200);
+    const { lists } = (await getRes.json()) as {
+      lists: Array<{ id: string; name: string; chartIds: number[] }>;
+    };
+    expect(lists).toHaveLength(1);
+    expect(lists[0]).toMatchObject({
+      id: createdList.id,
+      name: 'TOP10目標リスト',
+      chartIds: [34, 78],
+    });
+
+    // 4. リスト削除
+    const delRes = await req(
+      `/api/v1/users/list_owner/lists/${createdList.id}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      }
+    );
+    expect(delRes.status).toBe(200);
+
+    const afterDelRes = await req('/api/v1/users/list_owner/lists', {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    const afterDel = (await afterDelRes.json()) as { lists: unknown[] };
+    expect(afterDel.lists).toHaveLength(0);
+  });
 });

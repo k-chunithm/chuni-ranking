@@ -295,6 +295,7 @@ authRoutes.delete('/account', async (c) => {
   }
 
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM user_chart_lists WHERE username = ?').bind(authUser),
     c.env.DB.prepare('DELETE FROM ranking_records WHERE username = ?').bind(authUser),
     c.env.DB.prepare('DELETE FROM user_latest_records WHERE username = ?').bind(authUser),
     c.env.DB.prepare('DELETE FROM import_sessions WHERE username = ?').bind(authUser),

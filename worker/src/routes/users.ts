@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { Context, Hono } from 'hono';
+import { z } from 'zod';
 import { Env, Variables } from '../types';
 import { checkCanViewUser, requireAuthUser } from '../middleware';
 import { recalculateUserCachedStats } from './imports';
@@ -781,6 +782,216 @@ userRoutes.delete('/:username/sessions/:sessionId', async (c) => {
   }
 
   await recalculateUserCachedStats(c.env.DB, authUser);
+
+  return c.json({ success: true });
+});
+
+const ChartListInputSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, 'リスト名を入力してください')
+    .max(40, 'リスト名は40文字以内で入力してください'),
+  chartIds: z
+    .array(z.number().int().positive())
+    .max(500, '1つのリストに登録できる譜面数は最大500譜面です'),
+});
+
+const MAX_LISTS_PER_USER = 30;
+
+function parseStoredChartIds(rawJson: string): number[] {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed.filter(
+          (v): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0
+        )
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * GET /api/v1/users/:username/lists
+ * ユーザーが作成したカスタム譜面リスト一覧を取得する
+ */
+userRoutes.get('/:username/lists', async (c) => {
+  const targetUsername = c.req.param('username');
+  const authUser = requireAuthUser(c);
+
+  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser, c.env);
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
+  }
+
+  const res = await c.env.DB.prepare(
+    `SELECT id, name, chart_ids_json, created_at, updated_at
+     FROM user_chart_lists
+     WHERE username = ?
+     ORDER BY created_at ASC`
+  )
+    .bind(access.user.username)
+    .all<{
+      id: string;
+      name: string;
+      chart_ids_json: string;
+      created_at: string;
+      updated_at: string;
+    }>();
+
+  return c.json({
+    lists: (res.results || []).map((row) => ({
+      id: row.id,
+      name: row.name,
+      chartIds: parseStoredChartIds(row.chart_ids_json),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+  });
+});
+
+/**
+ * POST /api/v1/users/:username/lists
+ * 本人のみ新規カスタム譜面リストを作成する
+ */
+userRoutes.post('/:username/lists', async (c) => {
+  const targetUsername = c.req.param('username').trim().toLowerCase();
+  const authUser = requireAuthUser(c);
+
+  if (!authUser || authUser !== targetUsername) {
+    return c.json({ error: '自身のリストのみ作成できます' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = ChartListInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || '入力内容が不正です' }, 400);
+  }
+
+  const countRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM user_chart_lists WHERE username = ?'
+  )
+    .bind(authUser)
+    .first<{ cnt: number }>();
+
+  if ((countRow?.cnt ?? 0) >= MAX_LISTS_PER_USER) {
+    return c.json(
+      { error: `作成できるリストは最大 ${MAX_LISTS_PER_USER} 件までです` },
+      400
+    );
+  }
+
+  const id = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+  const uniqueChartIds = Array.from(new Set(parsed.data.chartIds));
+
+  await c.env.DB.prepare(
+    `INSERT INTO user_chart_lists (id, username, name, chart_ids_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  )
+    .bind(id, authUser, parsed.data.name, JSON.stringify(uniqueChartIds), nowIso, nowIso)
+    .run();
+
+  return c.json(
+    {
+      list: {
+        id,
+        name: parsed.data.name,
+        chartIds: uniqueChartIds,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    },
+    201
+  );
+});
+
+/**
+ * POST / PUT /api/v1/users/:username/lists/:listId
+ * 本人のみ既存のカスタム譜面リスト（名前・登録曲）を更新する
+ */
+const updateChartListHandler = async (
+  c: Context<{ Bindings: Env; Variables: Variables }>
+) => {
+  const targetUsername = (c.req.param('username') || '').trim().toLowerCase();
+  const listId = c.req.param('listId') || '';
+  const authUser = requireAuthUser(c);
+
+  if (!authUser || authUser !== targetUsername) {
+    return c.json({ error: '自身のリストのみ編集できます' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = ChartListInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || '入力内容が不正です' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id, created_at FROM user_chart_lists WHERE id = ? AND username = ?'
+  )
+    .bind(listId, authUser)
+    .first<{ id: string; created_at: string }>();
+
+  if (!existing) {
+    return c.json({ error: '指定されたリストが見つかりません' }, 404);
+  }
+
+  const nowIso = new Date().toISOString();
+  const uniqueChartIds = Array.from(new Set(parsed.data.chartIds));
+
+  await c.env.DB.prepare(
+    `UPDATE user_chart_lists
+     SET name = ?, chart_ids_json = ?, updated_at = ?
+     WHERE id = ? AND username = ?`
+  )
+    .bind(parsed.data.name, JSON.stringify(uniqueChartIds), nowIso, listId, authUser)
+    .run();
+
+  return c.json({
+    list: {
+      id: existing.id,
+      name: parsed.data.name,
+      chartIds: uniqueChartIds,
+      createdAt: existing.created_at,
+      updatedAt: nowIso,
+    },
+  });
+};
+
+userRoutes.post('/:username/lists/:listId', updateChartListHandler);
+userRoutes.put('/:username/lists/:listId', updateChartListHandler);
+
+/**
+ * DELETE /api/v1/users/:username/lists/:listId
+ * 本人のみカスタム譜面リストを削除する
+ */
+userRoutes.delete('/:username/lists/:listId', async (c) => {
+  const targetUsername = c.req.param('username').trim().toLowerCase();
+  const listId = c.req.param('listId');
+  const authUser = requireAuthUser(c);
+
+  if (!authUser || authUser !== targetUsername) {
+    return c.json({ error: '自身のリストのみ削除できます' }, 403);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM user_chart_lists WHERE id = ? AND username = ?'
+  )
+    .bind(listId, authUser)
+    .first<{ id: string }>();
+
+  if (!existing) {
+    return c.json({ error: '指定されたリストが見つかりません' }, 404);
+  }
+
+  await c.env.DB.prepare('DELETE FROM user_chart_lists WHERE id = ? AND username = ?')
+    .bind(listId, authUser)
+    .run();
 
   return c.json({ success: true });
 });

@@ -127,6 +127,16 @@ const SCHEMA_STATEMENTS = [
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS user_chart_lists (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    name TEXT NOT NULL,
+    chart_ids_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_chart_lists_user
+    ON user_chart_lists(username, created_at ASC)`,
 ];
 
 export async function ensureDbInitialized(db: D1Database): Promise<void> {
@@ -135,7 +145,7 @@ export async function ensureDbInitialized(db: D1Database): Promise<void> {
   if (!isNodeTest && isolateSchemaChecked) return;
 
   const marker = await db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'site_settings'")
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_chart_lists'")
     .first();
 
   if (!marker) {
