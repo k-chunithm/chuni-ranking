@@ -129,6 +129,46 @@ function stripJsComments(code: string): string {
     .join('\n');
 }
 
+function decodeHtmlEntities(raw: string): string {
+  if (!raw || !raw.includes('&')) return raw;
+  return raw.replace(
+    /&(?:#(\d+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos|nbsp));/gi,
+    (full, dec?: string, hex?: string, named?: string) => {
+      if (dec) {
+        const cp = Number(dec);
+        return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : full;
+      }
+      if (hex) {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 ? String.fromCodePoint(cp) : full;
+      }
+      switch ((named || '').toLowerCase()) {
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        case 'nbsp':
+          return ' ';
+        default:
+          return full;
+      }
+    }
+  );
+}
+
+export function extractTokenFromHtmlFast(html: string): string | null {
+  const m =
+    html.match(/<input[^>]*\bname=["']token["'][^>]*\bvalue=["']([^"']+)["']/i) ||
+    html.match(/<input[^>]*\bvalue=["']([^"']+)["'][^>]*\bname=["']token["']/i);
+  return m?.[1]?.trim() || null;
+}
+
 export function extractTokenFromDoc(doc: Document): string | null {
   const input = doc.querySelector<HTMLInputElement>('input[name="token"]');
   return input?.getAttribute('value')?.trim() || input?.value?.trim() || null;
@@ -436,8 +476,264 @@ export function parseLevelListDoc(
 }
 
 /**
- * 楽曲別全国ランキング画面 (/ranking/musicRankingDetail/...) のHTMLから順位・ボーダー情報を抽出する
+ * DOMParser を使わず生のHTML文字列から高速にランキング詳細画面かどうかを判定する (案5)
  */
+export function isRankingDetailHtmlFast(html: string): boolean {
+  return (
+    html.includes('rank_playdata_highscore') ||
+    html.includes('ranking_update') ||
+    html.includes('ranking/musicRankingDetail/sendMusicDetail')
+  );
+}
+
+/**
+ * 生HTML高速パーサー結果が要求した (idx, diffNum) と一致しているか検証する (案5)
+ */
+export function isMatchingRankingDetailFast(
+  html: string,
+  parsed: ParsedRankingDetailResult,
+  expectedIdx: number,
+  expectedDiffNum: number
+): boolean {
+  if (!isRankingDetailHtmlFast(html)) return false;
+  if (parsed.idx > 0 && parsed.idx !== expectedIdx) return false;
+  if (parsed.diffNum !== null && parsed.diffNum !== expectedDiffNum) return false;
+  return true;
+}
+
+/**
+ * musicRankingDetail 画面内の難易度切替フォーム hidden 値を DOMParser なしで高速抽出する (案5)
+ */
+export function extractRankingDetailSwitchFieldsFast(html: string): Record<string, string> {
+  const fields: Record<string, string> = {};
+  const formIdx = html.indexOf('difficulty_btn_block');
+  if (formIdx === -1) return fields;
+
+  const start = Math.max(0, html.lastIndexOf('<form', formIdx));
+  const endPos = html.indexOf('</form>', formIdx);
+  const formHtml = html.slice(start, endPos !== -1 ? endPos : formIdx + 1200);
+
+  const catOpt =
+    formHtml.match(
+      /<select[^>]*\bname=["']category["'][\s\S]*?<option[^>]*\bvalue=["']([^"']*)["'][^>]*\bselected\b/i
+    ) ||
+    formHtml.match(
+      /<select[^>]*\bname=["']category["'][\s\S]*?<option[^>]*\bvalue=["']([^"']*)["']/i
+    );
+  if (catOpt) {
+    fields.category = catOpt[1];
+  }
+
+  const inputRegex = /<input\b([^>]*)>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = inputRegex.exec(formHtml)) !== null) {
+    const attrs = match[1];
+    const nameMatch = attrs.match(/\bname=["']([^"']+)["']/i);
+    if (!nameMatch) continue;
+    const typeMatch = attrs.match(/\btype=["']([^"']+)["']/i);
+    const type = (typeMatch?.[1] || 'text').toLowerCase();
+    if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image') {
+      continue;
+    }
+    const valMatch = attrs.match(/\bvalue=["']([^"']*)["']/i);
+    fields[nameMatch[1].trim()] = valMatch ? decodeHtmlEntities(valMatch[1]) : '';
+  }
+
+  return fields;
+}
+
+/**
+ * 約90KBの楽曲別全国ランキングHTMLから DOMParser を使わず直接順位・ボーダー・理論値人数を高速抽出する (案5)
+ */
+export function parseRankingDetailHtmlFast(html: string): ParsedRankingDetailResult {
+  // ヘッダー・曲データ部は先頭約12KB以内にすべて収まっているため探索範囲を限定してさらに高速化
+  const updPos = html.indexOf('ranking_update');
+  const headHtml = updPos !== -1 ? html.slice(0, updPos + 200) : html.slice(0, 16000);
+
+  const token = extractTokenFromHtmlFast(headHtml);
+
+  const idxMatch =
+    headHtml.match(/<input[^>]*\bname=["']idx["'][^>]*\bvalue=["'](\d+)["']/i) ||
+    headHtml.match(/<input[^>]*\bvalue=["'](\d+)["'][^>]*\bname=["']idx["']/i);
+  const idx = idxMatch ? Number(idxMatch[1]) : 0;
+
+  let diffNum: number | null = null;
+  const sendDetailPos = headHtml.indexOf('sendMusicDetail');
+  if (sendDetailPos !== -1) {
+    const detailFormChunk = headHtml.slice(sendDetailPos, sendDetailPos + 700);
+    const diffMatch =
+      detailFormChunk.match(/<input[^>]*\bname=["']diff["'][^>]*\bvalue=["'](\d+)["']/i) ||
+      detailFormChunk.match(/<input[^>]*\bvalue=["'](\d+)["'][^>]*\bname=["']diff["']/i);
+    if (diffMatch) {
+      const parsedDiff = Number(diffMatch[1]);
+      if (Number.isInteger(parsedDiff)) diffNum = parsedDiff;
+    }
+  }
+  if (diffNum === null) {
+    const trackMatch = headHtml.match(
+      /class=["'][^"']*play_track_result[^"']*["'][\s\S]{0,300}?<img[^>]*\bsrc=["']([^"']+)["']/i
+    );
+    const diffImgSrc = (trackMatch?.[1] || '').toLowerCase();
+    if (diffImgSrc.includes('ultimate') || diffImgSrc.includes('ultima')) diffNum = 4;
+    else if (diffImgSrc.includes('master')) diffNum = 3;
+    else if (diffImgSrc.includes('expert')) diffNum = 2;
+  }
+  const diffMeta = diffNum !== null ? diffNumToMeta(diffNum) : null;
+
+  const lvMatch = headHtml.match(
+    /class=["'][^"']*ranking_musicdata_level[^"']*["'][\s\S]{0,300}?level_(\d+)\.png/i
+  );
+  const levelCode = lvMatch ? Number(lvMatch[1]) : null;
+  const levelLabel = levelCode !== null ? levelCodeToLabel(levelCode) : null;
+
+  let title = '';
+  const titlePos = headHtml.indexOf('course_musicdata_title_text');
+  if (titlePos !== -1) {
+    const titleSlice = headHtml
+      .slice(titlePos, titlePos + 800)
+      .replace(/<div[^>]*\bcourse_musiclist_we_star\b[^>]*>[\s\S]*?<\/div>/gi, '');
+    const tMatch = titleSlice.match(/^[^>]*>([\s\S]*?)<\/div>/i);
+    if (tMatch) {
+      title = decodeHtmlEntities(tMatch[1].replace(/<[^>]+>/g, '')).trim();
+    }
+  }
+
+  let artist = '';
+  const artistMatch = headHtml.match(
+    /class=["'][^"']*course_musicdata_artist[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+  );
+  if (artistMatch) {
+    artist = decodeHtmlEntities(artistMatch[1].replace(/<[^>]+>/g, '')).trim();
+  }
+
+  let imageId: string | null = null;
+  const jacketMatch = headHtml.match(
+    /class=["'][^"']*play_jacket_img[^"']*["'][\s\S]{0,300}?<img[^>]*\bsrc=["']([^"']+)["']/i
+  );
+  if (jacketMatch) {
+    const imgIdMatch = jacketMatch[1].match(
+      /\/([a-zA-Z0-9_-]+)\.(?:jpg|jpeg|png|webp)(?:\?.*)?$/i
+    );
+    if (imgIdMatch) imageId = imgIdMatch[1];
+  }
+
+  const hsMatch = headHtml.match(
+    /class=["'][^"']*rank_playdata_highscore[^"']*["'][\s\S]{0,300}?class=["'][^"']*text_b[^"']*["'][^>]*>([\d,\s]+)</i
+  );
+  const highScore = hsMatch ? parseScoreInt(hsMatch[1]) : 0;
+
+  let rankingUpdatedAt: string | null = null;
+  const updMatch = headHtml.match(
+    /class=["'][^"']*ranking_update[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+  );
+  if (updMatch) {
+    const rawUpd = decodeHtmlEntities(updMatch[1].replace(/<[^>]+>/g, '')).trim();
+    rankingUpdatedAt = rawUpd ? rawUpd.replace(/^.*更新日時[：:]\s*/, '').trim() : null;
+  }
+
+  // ランキング一覧ブロック (.box01: ranking_update 以降 〜 btn_back 手前)
+  let rank: number | null = null;
+  let achievedAt: string | null = null;
+  let myAjcCount: number | null = null;
+  let top1Score: number | null = null;
+  let border100Rank: number | null = null;
+  let border100Score: number | null = null;
+  let top100AjcCount = 0;
+
+  if (updPos !== -1) {
+    const backPos = html.indexOf('btn_back', updPos);
+    const boxHtml = html.slice(updPos, backPos !== -1 ? backPos : html.length);
+
+    // 1. 自己順位 (.rank_block_inner_mine)
+    const minePos = boxHtml.indexOf('rank_block_inner_mine');
+    if (minePos !== -1) {
+      const nextInnerPos = boxHtml.indexOf('rank_block_inner', minePos + 22);
+      const mineChunk = boxHtml.slice(
+        minePos,
+        nextInnerPos !== -1 ? nextInnerPos : minePos + 1400
+      );
+
+      const rMatch = mineChunk.match(
+        /class=["'][^"']*rank_block_rank[^"']*["'][^>]*>\s*(\d+)\s*</i
+      );
+      if (rMatch) {
+        const rNum = Number(rMatch[1]);
+        if (Number.isInteger(rNum) && rNum >= 1 && rNum <= 100) {
+          rank = rNum;
+        }
+      }
+
+      const dMatch = mineChunk.match(
+        /class=["'][^"']*rank_block_date[^"']*["'][^>]*>\s*([^<]+?)\s*</i
+      );
+      if (dMatch) {
+        achievedAt = dMatch[1].trim() || null;
+      }
+
+      const thMatch = mineChunk.match(
+        /class=["'][^"']*rank_block_theory_text[^"']*["'][^>]*>\s*(\d+)\s*</i
+      );
+      if (thMatch) {
+        myAjcCount = Number(thMatch[1]);
+      }
+    }
+
+    // 2. 1位スコア (最初の rank_block_num)
+    const firstRankPos = boxHtml.indexOf('rank_block_rank');
+    if (firstRankPos !== -1) {
+      const firstChunk = boxHtml.slice(firstRankPos, firstRankPos + 900);
+      const firstScoreMatch = firstChunk.match(
+        /class=["'][^"']*rank_block_num[^"']*["'][^>]*>\s*([\d,]+)\s*</i
+      );
+      if (firstScoreMatch) {
+        top1Score = parseScoreInt(firstScoreMatch[1]);
+      }
+
+      // 3. 100枠目ボーダースコア・順位 (最後の rank_block_rank)
+      const lastRankPos = boxHtml.lastIndexOf('rank_block_rank');
+      const lastChunk = boxHtml.slice(lastRankPos, lastRankPos + 900);
+      const lastRankMatch = lastChunk.match(/^rank_block_rank["'][^>]*>\s*(\d+)\s*</i);
+      if (lastRankMatch) {
+        const lr = Number(lastRankMatch[1]);
+        if (Number.isInteger(lr) && lr > 0) border100Rank = lr;
+      }
+      const lastScoreMatch = lastChunk.match(
+        /class=["'][^"']*rank_block_num[^"']*["'][^>]*>\s*([\d,]+)\s*</i
+      );
+      if (lastScoreMatch) {
+        border100Score = parseScoreInt(lastScoreMatch[1]);
+      }
+    }
+
+    // 4. TOP100内の理論値人数 (.rank_block_theory の出現数、_text は除外)
+    const theoryMatches = boxHtml.match(/\brank_block_theory\b(?!_)/g);
+    top100AjcCount = theoryMatches ? theoryMatches.length : 0;
+  }
+
+  const isOutOfRank = rank === null && highScore > 0;
+
+  return {
+    token,
+    idx,
+    difficulty: diffMeta?.difficulty ?? null,
+    diffNum,
+    levelCode,
+    levelLabel,
+    title,
+    artist,
+    imageId,
+    highScore,
+    rankingUpdatedAt,
+    rank,
+    isOutOfRank,
+    achievedAt,
+    myAjcCount,
+    top1Score,
+    border100Rank,
+    border100Score,
+    top100AjcCount,
+  };
+}
 export function parseRankingDetailDoc(doc: Document): ParsedRankingDetailResult {
   const token = extractTokenFromDoc(doc);
   const idx = Number(doc.querySelector('input[name="idx"]')?.getAttribute('value') || 0);

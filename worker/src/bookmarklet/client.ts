@@ -1,15 +1,19 @@
 import {
   extractFormFields,
-  extractRankingDetailSwitchFields,
+  extractRankingDetailSwitchFieldsFast,
   extractTokenFromDoc,
+  extractTokenFromHtmlFast,
   isMatchingRankingDetail,
+  isMatchingRankingDetailFast,
   isRankingDetailDoc,
+  isRankingDetailHtmlFast,
   ParsedLevelChartItem,
   ParsedLevelLabel,
   ParsedRankingDetailResult,
   parseHomeDoc,
   parseLevelListDoc,
   parseRankingDetailDoc,
+  parseRankingDetailHtmlFast,
   parseRankingListOrTopDoc,
   RankingGenreOption,
 } from './parser';
@@ -23,8 +27,35 @@ const OVERLAY_HOST_ID = 'chuni-rk-modal-host';
 const LEGACY_OVERLAY_ID = 'chuni-rank-tracker-overlay';
 
 const GENRE_CACHE_STORAGE_KEY = 'chuni_rk_genre_cache_v1';
-const STRATEGY_HINT_STORAGE_KEY = 'chuni_rk_strategy_v1';
+const LEGACY_STRATEGY_STORAGE_KEY = 'chuni_rk_strategy_v1';
 const HTTP_LATENCY_STORAGE_KEY = 'chuni_rk_http_ms_v1';
+
+interface FetchedHtmlMeta {
+  url: string;
+  html: string;
+  isErrorPage: boolean;
+}
+
+interface FetchedDocMeta extends FetchedHtmlMeta {
+  doc: Document;
+}
+
+interface SongRankingEntryMeta {
+  action: string;
+  rawFields: Record<string, string>;
+  genreCode: string;
+  genreLabel: string;
+}
+
+interface CachedGenreMappingData {
+  version: 1;
+  updatedAt: number;
+  region: string;
+  filterFormFields: Record<string, string>;
+  filterSendDiffPrefix: string;
+  filterStaticAction: string | null;
+  songs: Record<string, SongRankingEntryMeta>;
+}
 
 interface LevelEstimateCount {
   total: number;
@@ -35,6 +66,13 @@ interface LevelEstimateCount {
 interface SkipHintsApiResponse {
   lockedTop1Charts?: string[];
   levelCounts?: Partial<Record<ParsedLevelLabel, LevelEstimateCount>>;
+  songGenres?: Record<string, string>;
+}
+
+function getConcurrencyForDelay(delayMs: number): number {
+  if (delayMs <= 50) return 3;
+  if (delayMs <= 100) return 2;
+  return 1;
 }
 
 function loadMeasuredHttpMs(): number {
@@ -67,31 +105,9 @@ function formatDurationSec(sec: number): string {
   return rem === 0 ? `${m}分` : `${m}分${rem}秒`;
 }
 
-interface FetchedDocMeta {
-  doc: Document;
-  url: string;
-  html: string;
-  isErrorPage: boolean;
+function normalizeGenreName(name: string): string {
+  return name.replace(/\s+/g, '').toLowerCase();
 }
-
-interface SongRankingEntryMeta {
-  action: string;
-  rawFields: Record<string, string>;
-  genreCode: string;
-  genreLabel: string;
-}
-
-interface CachedGenreMappingData {
-  version: 1;
-  updatedAt: number;
-  region: string;
-  filterFormFields: Record<string, string>;
-  filterSendDiffPrefix: string;
-  filterStaticAction: string | null;
-  songs: Record<string, SongRankingEntryMeta>;
-}
-
-type StrategyHint = 'direct' | 'entry_nosync' | 'entry_sync';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,31 +139,16 @@ function saveGenreCache(data: CachedGenreMappingData): void {
   }
 }
 
-function loadStrategyHint(): StrategyHint | null {
-  try {
-    const v = localStorage.getItem(STRATEGY_HINT_STORAGE_KEY);
-    if (v === 'direct' || v === 'entry_nosync' || v === 'entry_sync') return v;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function saveStrategyHint(hint: StrategyHint): void {
-  try {
-    localStorage.setItem(STRATEGY_HINT_STORAGE_KEY, hint);
-  } catch {
-    // 無視
-  }
-}
-
 function stripTokenField(fields: Record<string, string>): Record<string, string> {
   const copy = { ...fields };
   delete copy.token;
   return copy;
 }
 
-async function fetchDocWithMeta(url: string, init?: RequestInit): Promise<FetchedDocMeta> {
+/**
+ * 案5: DOMParser を実行せずに生のHTML文字列として高速取得する
+ */
+async function fetchHtmlWithMeta(url: string, init?: RequestInit): Promise<FetchedHtmlMeta> {
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...init,
@@ -169,10 +170,17 @@ async function fetchDocWithMeta(url: string, init?: RequestInit): Promise<Fetche
     finalUrl.includes('/error') ||
     (html.includes('エラーが発生しました') && html.includes('エラーコード'));
   return {
-    doc: parseHtml(html),
     url: finalUrl,
     html,
     isErrorPage,
+  };
+}
+
+async function fetchDocWithMeta(url: string, init?: RequestInit): Promise<FetchedDocMeta> {
+  const res = await fetchHtmlWithMeta(url, init);
+  return {
+    ...res,
+    doc: parseHtml(res.html),
   };
 }
 
@@ -184,6 +192,17 @@ async function fetchDoc(url: string, init?: RequestInit): Promise<Document> {
     );
   }
   return res.doc;
+}
+
+/**
+ * 案5: 高速文字列パーサーでランキング詳細を解析し、万一未知の構造だった場合のみ DOMParser にフォールバックする
+ */
+function parseRankingDetailSmart(html: string): ParsedRankingDetailResult {
+  const fast = parseRankingDetailHtmlFast(html);
+  if (fast.idx > 0 || !isRankingDetailHtmlFast(html)) {
+    return fast;
+  }
+  return parseRankingDetailDoc(parseHtml(html));
 }
 
 async function runBookmarklet(): Promise<void> {
@@ -199,12 +218,18 @@ async function runBookmarklet(): Promise<void> {
     return;
   }
 
+  // 案4: 旧バージョンで保存された遅い entry_sync 固定ヒントをクリア
+  try {
+    localStorage.removeItem(LEGACY_STRATEGY_STORAGE_KEY);
+  } catch {
+    // 無視
+  }
+
   // 既にオーバーレイが開いている場合は削除して再生成（旧IDも含めて除去）
   document.getElementById(LEGACY_OVERLAY_ID)?.remove();
   document.getElementById(OVERLAY_HOST_ID)?.remove();
 
-  // 広告ブロッカー（EasyList / AdGuard 等の ##div[id^="crt-"] ルール）および
-  // CHUNITHM-NET 側のグローバルCSS干渉を完全に防ぐため Shadow DOM 内に描画する
+  // 広告ブロッカーおよび CHUNITHM-NET 側のグローバルCSS干渉を防ぐため Shadow DOM 内に描画する
   const host = document.createElement('div');
   host.id = OVERLAY_HOST_ID;
   host.style.cssText = [
@@ -321,7 +346,7 @@ async function runBookmarklet(): Promise<void> {
           <div data-el="sub-text" style="font-size:12px;color:#94a3b8;margin-bottom:12px;min-height:18px;word-break:break-word;"></div>
 
           <div style="width:100%;height:12px;background:#1e293b;border-radius:999px;overflow:hidden;margin-bottom:10px;">
-            <div data-el="bar" style="width:0%;height:100%;background:linear-gradient(90deg,#38bdf8,#818cf8);transition:width 0.2s ease;"></div>
+            <div data-el="bar" style="width:0%;height:100%;background:linear-gradient(90deg,#38bdf8,#818cf8);transition:width 0.15s ease;"></div>
           </div>
 
           <div style="display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;margin-bottom:16px;gap:8px;flex-wrap:wrap;">
@@ -373,7 +398,7 @@ async function runBookmarklet(): Promise<void> {
     }
   });
 
-  // 設定画面での所要時間見積もりロジック（対象レベル・理論値スキップ・リクエスト間隔と連動）
+  // 設定画面での所要時間見積もりロジック（並列数・対象レベル・理論値スキップ・間隔と連動）
   const levelEstimateCounts: Record<ParsedLevelLabel, LevelEstimateCount> = {
     '16': { total: 1, played: null, lockedTop1: 0 },
     '15+': { total: 37, played: null, lockedTop1: 0 },
@@ -381,6 +406,7 @@ async function runBookmarklet(): Promise<void> {
   };
   let prefetchedLockedTop1Set: Set<string> | null = null;
   let prefetchedForPlayerName: string | null = null;
+  let prefetchedSongGenres: Record<string, string> = {};
   const hasCachedGenreInit = Boolean(loadGenreCache()?.region);
   const measuredHttpMs = loadMeasuredHttpMs();
 
@@ -405,6 +431,7 @@ async function runBookmarklet(): Promise<void> {
 
     const skipTop1 = Boolean(q<HTMLInputElement>('skip-top1')?.checked);
     const selectedDelay = Number(q<HTMLSelectElement>('delay')?.value || 50);
+    const concurrency = getConcurrencyForDelay(selectedDelay);
 
     let targetCharts = 0;
     let skippedCharts = 0;
@@ -419,23 +446,22 @@ async function runBookmarklet(): Promise<void> {
       skippedCharts += skipCnt;
     }
 
-    // 初期一覧取得 + (キャッシュ無しの初回のみジャンルスキャン) + 1譜面あたり通信時間 + ウェイト間隔
-    const setupSec =
-      1.2 +
-      picked.length * (0.35 + Math.min(selectedDelay, 100) / 1000) +
-      (hasCachedGenreInit ? 0 : 3.2);
+    // 初期一覧取得(並列) + (初回キャッシュ無し時のみジャンルスキャン) + 並列パイプライン実効速度
+    const setupSec = 1.0 + (hasCachedGenreInit ? 0 : 2.5);
+    const lowPerWorkerMs = Math.max(150, Math.round(measuredHttpMs * 0.85)) + selectedDelay;
+    const highPerWorkerMs = Math.round(measuredHttpMs * 1.25) + selectedDelay;
 
-    const lowPerChartMs = Math.max(150, Math.round(measuredHttpMs * 0.85)) + selectedDelay;
-    const highPerChartMs = Math.round(measuredHttpMs * 1.25) + selectedDelay;
-
-    const minSec = Math.max(2, Math.round(setupSec + (targetCharts * lowPerChartMs) / 1000));
+    const minSec = Math.max(
+      2,
+      Math.round(setupSec + (targetCharts * lowPerWorkerMs) / (concurrency * 1000))
+    );
     const maxSec = Math.max(
       minSec + 2,
-      Math.round(setupSec + 1.5 + (targetCharts * highPerChartMs) / 1000)
+      Math.round(setupSec + 1.5 + (targetCharts * highPerWorkerMs) / (concurrency * 1000))
     );
 
     if (targetCharts === 0) {
-      estTimeEl.textContent = '約 2〜4秒';
+      estTimeEl.textContent = '約 2〜3秒';
     } else {
       estTimeEl.textContent = `約 ${formatDurationSec(minSec)}〜${formatDurationSec(maxSec)}`;
     }
@@ -448,7 +474,11 @@ async function runBookmarklet(): Promise<void> {
     if (skippedCharts > 0) {
       detailParts.push(`理論値1位スキップ: ${skippedCharts} 譜面`);
     }
-    detailParts.push(`間隔: ${selectedDelay}ms`);
+    detailParts.push(
+      concurrency > 1
+        ? `間隔: ${selectedDelay}ms（${concurrency}並列）`
+        : `間隔: ${selectedDelay}ms（直列）`
+    );
     estDetailEl.textContent = detailParts.join(' / ');
   };
 
@@ -457,7 +487,7 @@ async function runBookmarklet(): Promise<void> {
   }
   updateEstimateDisplay();
 
-  // モーダル表示直後にバックグラウンドでプレイヤー別スキップ数・譜面数を取得し見積もり精度を更新
+  // モーダル表示直後にバックグラウンドでプレイヤー別スキップ数・譜面数・ジャンルヒントを取得
   const initialHomeCheck = parseHomeDoc(document);
   const initialHintPlayer =
     initialHomeCheck.isLoggedIn && initialHomeCheck.playerName
@@ -482,6 +512,9 @@ async function runBookmarklet(): Promise<void> {
           }
         }
       }
+      if (data.songGenres) {
+        prefetchedSongGenres = data.songGenres;
+      }
       if (initialHintPlayer && Array.isArray(data.lockedTop1Charts)) {
         prefetchedLockedTop1Set = new Set(data.lockedTop1Charts);
         prefetchedForPlayerName = initialHintPlayer;
@@ -498,6 +531,7 @@ async function runBookmarklet(): Promise<void> {
     const lv15 = q<HTMLInputElement>('lv-15')?.checked;
     const skipLockedTop1Enabled = Boolean(q<HTMLInputElement>('skip-top1')?.checked);
     const delayMs = Number(q<HTMLSelectElement>('delay')?.value || 50);
+    const targetConcurrency = getConcurrencyForDelay(delayMs);
 
     const selectedLevels: Array<{ code: number; label: ParsedLevelLabel }> = [];
     if (lv16) selectedLevels.push({ code: 24, label: '16' });
@@ -538,11 +572,16 @@ async function runBookmarklet(): Promise<void> {
         );
       }
 
-      // Step 2: CSRF トークンの取得 ＆ 理論値1位確定済みスキップ対象リストを並列取得（設定画面で取得済なら再利用）
-      const skipHintsPromise: Promise<Set<string>> = !skipLockedTop1Enabled
-        ? Promise.resolve(new Set<string>())
-        : prefetchedLockedTop1Set && prefetchedForPlayerName === homeProfile.playerName
-          ? Promise.resolve(prefetchedLockedTop1Set)
+      // Step 2: CSRF トークンの取得 ＆ 理論値1位確定済みスキップ対象・ジャンルヒントを並列取得
+      const skipHintsPromise: Promise<{
+        lockedSet: Set<string>;
+        songGenres: Record<string, string>;
+      }> =
+        prefetchedLockedTop1Set && prefetchedForPlayerName === homeProfile.playerName
+          ? Promise.resolve({
+              lockedSet: skipLockedTop1Enabled ? prefetchedLockedTop1Set : new Set<string>(),
+              songGenres: prefetchedSongGenres,
+            })
           : fetch(`${apiBase.replace(/\/$/, '')}/api/v1/imports/skip-hints`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -553,10 +592,18 @@ async function runBookmarklet(): Promise<void> {
               .then((r) =>
                 r.ok
                   ? (r.json() as Promise<SkipHintsApiResponse>)
-                  : { lockedTop1Charts: [] }
+                  : { lockedTop1Charts: [], songGenres: {} }
               )
-              .then((d) => new Set(d.lockedTop1Charts || []))
-              .catch(() => new Set<string>());
+              .then((d) => ({
+                lockedSet: skipLockedTop1Enabled
+                  ? new Set(d.lockedTop1Charts || [])
+                  : new Set<string>(),
+                songGenres: d.songGenres || prefetchedSongGenres,
+              }))
+              .catch(() => ({
+                lockedSet: new Set<string>(),
+                songGenres: prefetchedSongGenres,
+              }));
 
       let token = extractTokenFromDoc(document) || homeProfile.token || '';
       if (!token) {
@@ -570,12 +617,12 @@ async function runBookmarklet(): Promise<void> {
         );
       }
 
-      // Step 3: 選択されたレベルの譜面リスト取得
-      const allCharts: ParsedLevelChartItem[] = [];
-      for (let li = 0; li < selectedLevels.length; li++) {
-        if (abortRequested) return;
-        const lv = selectedLevels[li];
-        statusText.textContent = `Lv.${lv.label} の譜面一覧を取得中...`;
+      // Step 3 (案3): 選択されたレベルの譜面一覧を並列取得（失敗・空リストがあったレベルのみ直列リトライ）
+      statusText.textContent = `対象レベル（Lv.${selectedLevels.map((l) => l.label).join(' / Lv.')}）の譜面一覧を取得中...`;
+      const fetchSingleLevelCharts = async (lv: {
+        code: number;
+        label: ParsedLevelLabel;
+      }): Promise<ParsedLevelChartItem[]> => {
         const body = new URLSearchParams({
           level: String(lv.code),
           token,
@@ -587,23 +634,43 @@ async function runBookmarklet(): Promise<void> {
         });
         const parsedList = parseLevelListDoc(listDoc, lv.code);
         if (parsedList.token) token = parsedList.token;
-        allCharts.push(...parsedList.charts);
-        if (li < selectedLevels.length - 1) {
-          await sleep(Math.min(delayMs, 100));
+        // 実際に指定した levelCode と一致する譜面のみ採用（セッション競合防止）
+        return parsedList.charts.filter((c) => c.levelCode === lv.code);
+      };
+
+      const levelResults: Array<ParsedLevelChartItem[]> = new Array(selectedLevels.length);
+      if (targetConcurrency > 1 && selectedLevels.length > 1) {
+        await Promise.all(
+          selectedLevels.map(async (lv, li) => {
+            if (li > 0) await sleep(li * 40);
+            if (abortRequested) return;
+            try {
+              levelResults[li] = await fetchSingleLevelCharts(lv);
+            } catch {
+              levelResults[li] = [];
+            }
+          })
+        );
+      }
+      // 未取得または並列時に0件だったレベルは直列で確実に取得
+      for (let li = 0; li < selectedLevels.length; li++) {
+        if (abortRequested) return;
+        if (!levelResults[li] || levelResults[li].length === 0) {
+          levelResults[li] = await fetchSingleLevelCharts(selectedLevels[li]);
         }
       }
 
+      const allCharts: ParsedLevelChartItem[] = levelResults.flat();
       if (allCharts.length === 0) {
         throw new Error(
           '対象レベルの譜面一覧が取得できませんでした（スタンダードコース加入状況等をご確認ください）。'
         );
       }
 
-      const lockedTop1Set = await skipHintsPromise;
+      const { lockedSet: lockedTop1Set, songGenres: serverSongGenres } = await skipHintsPromise;
       const rawPlayedCharts = allCharts.filter((c) => c.highScore > 0);
       const unplayedCharts = allCharts.filter((c) => c.highScore === 0);
 
-      // 案1: すでに「理論値(1,010,000)かつ1位」として保存済みの譜面をスキップ対象に分離
       const skippedTop1Charts: ParsedLevelChartItem[] = [];
       const candidateChartsToFetch: ParsedLevelChartItem[] = [];
       for (const c of rawPlayedCharts) {
@@ -618,20 +685,21 @@ async function runBookmarklet(): Promise<void> {
         }
       }
 
-      // Step 3.5 (案5): ジャンル・遷移フォーム情報のキャッシュ復元（未キャッシュ新曲がある場合のみ /ranking/ をスキャン）
-      let region = '1';
+      // Step 3.5 (案4): ジャンル・遷移フォーム情報のキャッシュ復元 ＋ サーバー配信ジャンルヒント補完
+      let region = '';
       let filterFormFields: Record<string, string> = { category: '1' };
       let filterSendDiffPrefix = `${CHUNI_BASE}/ranking/send`;
       let filterStaticAction: string | null = null;
       const songFormByChartKey = new Map<string, SongRankingEntryMeta>();
       const songFormByIdx = new Map<number, SongRankingEntryMeta>();
+      const genreCodeByNormLabel = new Map<string, { code: string; label: string }>();
       let defaultSongEntryTemplate: SongRankingEntryMeta | null = null;
       let activeRankingListKey = '';
-      let usedCachedGenreMap = false;
+      let rankingSessionWarmed = false;
 
       const existingCache = loadGenreCache();
       if (existingCache) {
-        region = existingCache.region || '1';
+        region = existingCache.region || '';
         filterFormFields = { ...existingCache.filterFormFields, category: '1' };
         filterSendDiffPrefix = existingCache.filterSendDiffPrefix || filterSendDiffPrefix;
         filterStaticAction = existingCache.filterStaticAction;
@@ -641,6 +709,34 @@ async function runBookmarklet(): Promise<void> {
             songFormByIdx.set(idxNum, meta);
             if (!defaultSongEntryTemplate) {
               defaultSongEntryTemplate = meta;
+            }
+            if (meta.genreCode && meta.genreCode !== '99' && meta.genreLabel) {
+              genreCodeByNormLabel.set(normalizeGenreName(meta.genreLabel), {
+                code: meta.genreCode,
+                label: meta.genreLabel,
+              });
+            }
+          }
+        }
+
+        // 案4: キャッシュ未登録の新曲でも、サーバーからのジャンル名ヒントと既知のジャンルコードが一致すればスキャン不要で補完
+        if (defaultSongEntryTemplate && genreCodeByNormLabel.size > 0) {
+          for (const c of candidateChartsToFetch) {
+            if (songFormByIdx.has(c.idx)) continue;
+            const hintedGenreName = serverSongGenres[String(c.idx)];
+            if (!hintedGenreName) continue;
+            const matchedGenre = genreCodeByNormLabel.get(normalizeGenreName(hintedGenreName));
+            if (matchedGenre) {
+              songFormByIdx.set(c.idx, {
+                action: defaultSongEntryTemplate.action,
+                rawFields: {
+                  ...defaultSongEntryTemplate.rawFields,
+                  genre: matchedGenre.code,
+                  idx: String(c.idx),
+                },
+                genreCode: matchedGenre.code,
+                genreLabel: matchedGenre.label,
+              });
             }
           }
         }
@@ -657,6 +753,12 @@ async function runBookmarklet(): Promise<void> {
         genreLabel: string,
         diffHint: number | null
       ) => {
+        if (fallbackGenreCode && fallbackGenreCode !== '99' && genreLabel) {
+          genreCodeByNormLabel.set(normalizeGenreName(genreLabel), {
+            code: fallbackGenreCode,
+            label: genreLabel,
+          });
+        }
         for (const sf of forms) {
           const gCode = sf.fields.genre || fallbackGenreCode || '99';
           const existing = songFormByIdx.get(sf.idx);
@@ -664,7 +766,11 @@ async function runBookmarklet(): Promise<void> {
             action: sf.action,
             rawFields: stripTokenField(sf.fields),
             genreCode: gCode !== '99' ? gCode : existing?.genreCode || gCode,
-            genreLabel: genreLabel || existing?.genreLabel || '',
+            genreLabel:
+              genreLabel ||
+              existing?.genreLabel ||
+              serverSongGenres[String(sf.idx)] ||
+              '',
           };
           const dNum = sf.diffNum ?? diffHint;
           if (dNum !== null) {
@@ -689,7 +795,7 @@ async function runBookmarklet(): Promise<void> {
             genreLabel: meta.genreLabel,
           };
         }
-        if (Object.keys(songsObj).length > 0) {
+        if (Object.keys(songsObj).length > 0 && region) {
           saveGenreCache({
             version: 1,
             updatedAt: Date.now(),
@@ -702,58 +808,77 @@ async function runBookmarklet(): Promise<void> {
         }
       };
 
+      let tokenRefreshInFlight: Promise<void> | null = null;
       const ensureFreshToken = async (): Promise<void> => {
         if (token) return;
-        const refreshRes = await fetchDocWithMeta(`${CHUNI_BASE}/ranking/`);
-        const refreshMeta = parseRankingListOrTopDoc(refreshRes.doc, refreshRes.url);
-        if (refreshMeta.token) token = refreshMeta.token;
-        if (refreshMeta.region) region = refreshMeta.region;
-        if (!token) {
-          throw new Error(
-            'CHUNITHM-NET のトークン再取得に失敗しました。再ログイン後にお試しください。'
-          );
+        if (tokenRefreshInFlight) {
+          await tokenRefreshInFlight;
+          return;
         }
+        tokenRefreshInFlight = (async () => {
+          const refreshRes = await fetchDocWithMeta(`${CHUNI_BASE}/ranking/`);
+          const refreshMeta = parseRankingListOrTopDoc(refreshRes.doc, refreshRes.url);
+          if (refreshMeta.token) token = refreshMeta.token;
+          if (refreshMeta.region) region = refreshMeta.region;
+          rankingSessionWarmed = true;
+          if (!token) {
+            throw new Error(
+              'CHUNITHM-NET のトークン再取得に失敗しました。再ログイン後にお試しください。'
+            );
+          }
+        })().finally(() => {
+          tokenRefreshInFlight = null;
+        });
+        await tokenRefreshInFlight;
       };
 
+      // 同時実行ワーカー間で同じ (diff, genre) の一覧同期を重複実行しないための排他ロック
+      let syncMutexPromise: Promise<void> = Promise.resolve();
       const syncRankingGenreList = async (
         diffSuffix: 'Expert' | 'Master' | 'Ultima',
         diffNum: number,
         genreOpt: RankingGenreOption
       ): Promise<void> => {
-        await ensureFreshToken();
-        const reqFields: Record<string, string> = {
-          ...filterFormFields,
-          category: '1',
-          genre: genreOpt.value,
-          token,
-        };
-        if (region) reqFields.region = region;
-        const targetUrl = filterStaticAction || `${filterSendDiffPrefix}${diffSuffix}`;
-        const listRes = await fetchDocWithMeta(targetUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams(reqFields).toString(),
-        });
-        if (listRes.isErrorPage) {
-          token = '';
+        const desiredKey = `${diffSuffix}:${genreOpt.value}`;
+        const run = async () => {
+          if (activeRankingListKey === desiredKey) return;
           await ensureFreshToken();
-          return;
-        }
-        const listMeta = parseRankingListOrTopDoc(listRes.doc, listRes.url);
-        if (listMeta.token) token = listMeta.token;
-        if (listMeta.region) region = listMeta.region;
-        registerSongForms(
-          listMeta.songForms,
-          genreOpt.value,
-          genreOpt.value === '99' ? '' : genreOpt.label,
-          diffNum
-        );
-        activeRankingListKey = `${diffSuffix}:${genreOpt.value}`;
+          const reqFields: Record<string, string> = {
+            ...filterFormFields,
+            category: '1',
+            genre: genreOpt.value,
+            token,
+          };
+          if (region) reqFields.region = region;
+          const targetUrl = filterStaticAction || `${filterSendDiffPrefix}${diffSuffix}`;
+          const listRes = await fetchDocWithMeta(targetUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(reqFields).toString(),
+          });
+          if (listRes.isErrorPage) {
+            token = '';
+            await ensureFreshToken();
+            return;
+          }
+          const listMeta = parseRankingListOrTopDoc(listRes.doc, listRes.url);
+          if (listMeta.token) token = listMeta.token;
+          if (listMeta.region) region = listMeta.region;
+          rankingSessionWarmed = true;
+          registerSongForms(
+            listMeta.songForms,
+            genreOpt.value,
+            genreOpt.value === '99' ? '' : genreOpt.label,
+            diffNum
+          );
+          activeRankingListKey = desiredKey;
+        };
+        const next = syncMutexPromise.then(run, run);
+        syncMutexPromise = next;
+        await next;
       };
 
-      const runFullRankingGenreScan = async (): Promise<void> => {
-        statusText.textContent = 'ランキング画面の構成を確認中...';
-        subText.textContent = '初回または新曲検出のためジャンル情報を取得しています...';
+      const warmRankingTopOnce = async (): Promise<ReturnType<typeof parseRankingListOrTopDoc>> => {
         const rankingTopRes = await fetchDocWithMeta(`${CHUNI_BASE}/ranking/`);
         const topMeta = parseRankingListOrTopDoc(rankingTopRes.doc, rankingTopRes.url);
         if (topMeta.token) token = topMeta.token;
@@ -761,13 +886,20 @@ async function runBookmarklet(): Promise<void> {
         filterFormFields = { ...topMeta.filterFormFields, category: '1' };
         filterSendDiffPrefix = topMeta.filterSendDiffPrefix || filterSendDiffPrefix;
         filterStaticAction = topMeta.filterStaticAction;
-
+        rankingSessionWarmed = true;
         registerSongForms(
           topMeta.songForms,
           topMeta.filterFormFields.genre || '99',
           '',
           null
         );
+        return topMeta;
+      };
+
+      const runFullRankingGenreScan = async (): Promise<void> => {
+        statusText.textContent = 'ランキング画面の構成を確認中...';
+        subText.textContent = '初回または新曲検出のためジャンル情報を取得しています...';
+        const topMeta = await warmRankingTopOnce();
 
         if (topMeta.levelTabUrl) {
           const rLvTop = await fetchDocWithMeta(topMeta.levelTabUrl);
@@ -796,7 +928,7 @@ async function runBookmarklet(): Promise<void> {
               if (parsedLv.token) token = parsedLv.token;
               registerSongForms(parsedLv.songForms, '99', '', null);
             }
-            await sleep(100);
+            await sleep(Math.min(delayMs, 50));
           }
         } else {
           const specificGenres = topMeta.genreOptions.filter((g) => g.value !== '99');
@@ -815,31 +947,28 @@ async function runBookmarklet(): Promise<void> {
             subText.textContent = g.label || `ジャンル ${g.value}`;
             await syncRankingGenreList('Master', 3, g);
             if (gi < genresToScan.length - 1) {
-              await sleep(100);
+              await sleep(Math.min(delayMs, 50));
             }
           }
         }
 
         persistCurrentGenreCache();
-        usedCachedGenreMap = false;
       };
 
       if (candidateChartsToFetch.length > 0) {
-        const allCached =
-          Boolean(existingCache?.region) &&
+        const allKnown =
+          Boolean(region) &&
           candidateChartsToFetch.every((c) => {
             const cached = songFormByIdx.get(c.idx);
-            return Boolean(cached?.action && cached.genreCode);
+            return Boolean(cached?.genreCode && cached.genreCode !== '99');
           });
 
-        if (allCached) {
-          usedCachedGenreMap = true;
-        } else {
+        if (!allKnown) {
           await runFullRankingGenreScan();
         }
       }
 
-      // 案5: 全対象レベルを横断して「難易度(ULTIMA→MASTER→EXPERT) × ジャンル順」にまとめ、セッション切替通信を最小化する
+      // 全対象レベルを横断して「難易度(ULTIMA→MASTER→EXPERT) × ジャンル順」に整列
       const levelOrderMap = new Map<number, number>(
         selectedLevels.map((l, idx) => [l.code, idx])
       );
@@ -852,7 +981,6 @@ async function runBookmarklet(): Promise<void> {
         return (levelOrderMap.get(a.levelCode) ?? 0) - (levelOrderMap.get(b.levelCode) ?? 0);
       });
 
-      // Step 4: プレイ済み譜面の全国ランキング詳細を直列＋ウェイト付きで検証取得
       interface OutRecord {
         idx: number;
         difficulty: 'EXPERT' | 'MASTER' | 'ULTIMA';
@@ -888,7 +1016,7 @@ async function runBookmarklet(): Promise<void> {
           levelLabel: u.levelLabel,
           title: u.title,
           artist: '',
-          genre: songFormByIdx.get(u.idx)?.genreLabel || '',
+          genre: songFormByIdx.get(u.idx)?.genreLabel || serverSongGenres[String(u.idx)] || '',
           imageId: null,
           highScore: 0,
           clearLamp: u.clearLamp,
@@ -913,7 +1041,7 @@ async function runBookmarklet(): Promise<void> {
           levelLabel: s.levelLabel,
           title: s.title,
           artist: '',
-          genre: songFormByIdx.get(s.idx)?.genreLabel || '',
+          genre: songFormByIdx.get(s.idx)?.genreLabel || serverSongGenres[String(s.idx)] || '',
           imageId: null,
           highScore: 1010000,
           clearLamp: s.clearLamp,
@@ -932,24 +1060,23 @@ async function runBookmarklet(): Promise<void> {
         })),
       ];
 
-      // 前回成功した取得方式のヒントを復元し、無駄なプローブ通信を省く
-      const savedHint = loadStrategyHint();
-      let strategyMode: 'auto' | 'direct' | 'entry' =
-        savedHint === 'direct'
-          ? 'direct'
-          : savedHint === 'entry_nosync' || savedHint === 'entry_sync'
-            ? 'entry'
-            : 'auto';
-      let directVerifiedFirstIdx: number | null = null;
-      let entryNeedsListSync = savedHint === 'entry_sync';
+      // 案4: 1曲1通信で完結する Direct POST (musicRankingDetail/sendRanking{Diff}) を常に最優先で使用し、
+      // 特定の1曲で失敗しても全体を永続的に遅い entry_sync に固定しない制御
+      let directEnabled = true;
+      let directSuccessCount = 0;
+      let directConsecutiveFails = 0;
+      let entryListSyncRequired = false;
+      let sessionCollisionCount = 0;
+      let allowParallelWorkers = targetConcurrency > 1;
 
-      const switchDifficultyOnDetailDoc = async (
-        detailDoc: Document,
+      const switchDifficultyOnDetailHtml = async (
+        detailHtml: string,
         chart: ParsedLevelChartItem,
         fallbackGenre: string
-      ): Promise<{ doc: Document; parsed: ParsedRankingDetailResult; url: string }> => {
+      ): Promise<{ html: string; parsed: ParsedRankingDetailResult; url: string }> => {
         await ensureFreshToken();
-        const sw = extractRankingDetailSwitchFields(detailDoc);
+        const sw = extractRankingDetailSwitchFieldsFast(detailHtml);
+        if (sw.region && !region) region = sw.region;
         const params = new URLSearchParams({
           ...sw,
           category: '1',
@@ -958,7 +1085,7 @@ async function runBookmarklet(): Promise<void> {
           idx: String(chart.idx),
           token,
         });
-        const swRes = await fetchDocWithMeta(
+        const swRes = await fetchHtmlWithMeta(
           `${CHUNI_BASE}/ranking/musicRankingDetail/sendRanking${chart.diffEndpointSuffix}`,
           {
             method: 'POST',
@@ -970,9 +1097,45 @@ async function runBookmarklet(): Promise<void> {
           token = '';
           await ensureFreshToken();
         }
-        const parsed = parseRankingDetailDoc(swRes.doc);
+        const parsed = parseRankingDetailSmart(swRes.html);
         if (parsed.token) token = parsed.token;
-        return { doc: swRes.doc, parsed, url: swRes.url };
+        return { html: swRes.html, parsed, url: swRes.url };
+      };
+
+      const tryDirectFetch = async (
+        chart: ParsedLevelChartItem,
+        genreCode: string
+      ): Promise<{ matched: boolean; parsed: ParsedRankingDetailResult | null; url: string }> => {
+        await ensureFreshToken();
+        const directParams = new URLSearchParams({
+          category: '1',
+          region: region || '1',
+          genre: genreCode,
+          idx: String(chart.idx),
+          token,
+        });
+        const r1 = await fetchHtmlWithMeta(
+          `${CHUNI_BASE}/ranking/musicRankingDetail/sendRanking${chart.diffEndpointSuffix}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: directParams.toString(),
+          }
+        );
+        if (r1.isErrorPage) {
+          token = '';
+          await ensureFreshToken();
+          return { matched: false, parsed: null, url: r1.url };
+        }
+        const p1 = parseRankingDetailSmart(r1.html);
+        if (p1.token) token = p1.token;
+        const sw = extractRankingDetailSwitchFieldsFast(r1.html);
+        if (sw.region) region = sw.region;
+
+        if (isMatchingRankingDetailFast(r1.html, p1, chart.idx, chart.diffNum)) {
+          return { matched: true, parsed: p1, url: r1.url };
+        }
+        return { matched: false, parsed: p1, url: r1.url };
       };
 
       const fetchVerifiedChartRanking = async (
@@ -983,66 +1146,74 @@ async function runBookmarklet(): Promise<void> {
           songFormByIdx.get(chart.idx) ||
           defaultSongEntryTemplate;
         let genreCode = entry?.genreCode || '99';
-        let genreLabel = entry?.genreLabel || '';
+        let genreLabel =
+          entry?.genreLabel || serverSongGenres[String(chart.idx)] || '';
         let lastUrl = '';
 
-        // 1) Direct POST (musicRankingDetail/sendRanking{Diff} に category + region + genre + idx + token を送信)
-        if (strategyMode === 'auto' || strategyMode === 'direct') {
-          await ensureFreshToken();
-          const directParams = new URLSearchParams({
-            category: '1',
-            region: region || '1',
-            genre: genreCode,
-            idx: String(chart.idx),
-            token,
-          });
-          const r1 = await fetchDocWithMeta(
-            `${CHUNI_BASE}/ranking/musicRankingDetail/sendRanking${chart.diffEndpointSuffix}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-              body: directParams.toString(),
+        // 1) Direct POST (1曲1リクエスト・一覧同期不要・並列実行対応)
+        if (directEnabled) {
+          let dRes = await tryDirectFetch(chart, genreCode);
+          lastUrl = dRes.url;
+
+          // 初回コールドスタート時に /ranking/ セッション未初期化だった場合は一度だけ /ranking/ を開いて再試行
+          if (!dRes.matched && !rankingSessionWarmed && directSuccessCount === 0) {
+            await warmRankingTopOnce();
+            entry =
+              songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
+              songFormByIdx.get(chart.idx) ||
+              defaultSongEntryTemplate;
+            genreCode = entry?.genreCode || genreCode;
+            dRes = await tryDirectFetch(chart, genreCode);
+            lastUrl = dRes.url;
+          }
+
+          if (dRes.matched && dRes.parsed) {
+            directSuccessCount++;
+            directConsecutiveFails = 0;
+            return { detail: dRes.parsed, genreLabel };
+          }
+
+          directConsecutiveFails++;
+          // 既に機能していた Direct モードで別曲の idx が混ざった場合は並列競合と判定して安全に直列へ縮小
+          if (directSuccessCount > 0 && dRes.parsed && dRes.parsed.idx > 0 && dRes.parsed.idx !== chart.idx) {
+            sessionCollisionCount++;
+            if (sessionCollisionCount >= 2) {
+              allowParallelWorkers = false;
             }
-          );
-          lastUrl = r1.url;
-          if (r1.isErrorPage) {
-            token = '';
-            await ensureFreshToken();
-          } else {
-            const p1 = parseRankingDetailDoc(r1.doc);
-            if (p1.token) token = p1.token;
-            if (isMatchingRankingDetail(r1.doc, p1, chart.idx, chart.diffNum)) {
-              if (strategyMode === 'auto') {
-                if (directVerifiedFirstIdx === null) {
-                  directVerifiedFirstIdx = chart.idx;
-                } else if (directVerifiedFirstIdx !== chart.idx) {
-                  strategyMode = 'direct';
-                  saveStrategyHint('direct');
-                }
-              }
-              return { detail: p1, genreLabel };
+            // 少し待って Direct をもう一度だけ試行
+            await sleep(delayMs);
+            const retryDirect = await tryDirectFetch(chart, genreCode);
+            if (retryDirect.matched && retryDirect.parsed) {
+              directConsecutiveFails = 0;
+              return { detail: retryDirect.parsed, genreLabel };
             }
           }
-          strategyMode = 'entry';
+
+          // 3曲連続で Direct が通らない場合のみ Entry モードを主系へ切替（1曲だけの失敗では落とさない）
+          if (directSuccessCount === 0 && directConsecutiveFails >= 2) {
+            directEnabled = false;
+          } else if (directConsecutiveFails >= 4) {
+            directEnabled = false;
+          }
         }
 
-        // キャッシュから復元したフォームが無い、またはキャッシュ利用時に遷移失敗した場合は一度再スキャン
-        if (!entry?.action && usedCachedGenreMap) {
+        // キャッシュ利用時にフォーム action が未取得だった場合は一度スキャン
+        if (!entry?.action) {
           await runFullRankingGenreScan();
           entry =
             songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
             songFormByIdx.get(chart.idx) ||
             defaultSongEntryTemplate;
           genreCode = entry?.genreCode || '99';
-          genreLabel = entry?.genreLabel || '';
+          genreLabel = entry?.genreLabel || genreLabel;
         }
 
-        // 2) Entry Mode (/ranking/ 一覧の楽曲フォーム action を送信)
+        // 2) Entry Mode (/ranking/ の楽曲フォーム action を送信 — 事前の一覧通信は行わず必要な時だけ同期)
         if (entry?.action) {
-          const submitSongEntry = async (
+          const submitSongEntryFast = async (
             targetEntry: SongRankingEntryMeta
           ): Promise<{
-            doc: Document;
+            html: string;
             parsed: ParsedRankingDetailResult;
             url: string;
             isError: boolean;
@@ -1058,7 +1229,7 @@ async function runBookmarklet(): Promise<void> {
             if ('region' in submitFields && region) submitFields.region = region;
             if ('genre' in submitFields && genreCode) submitFields.genre = genreCode;
 
-            const r2 = await fetchDocWithMeta(targetEntry.action, {
+            const r2 = await fetchHtmlWithMeta(targetEntry.action, {
               method: 'POST',
               headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
               body: new URLSearchParams(submitFields).toString(),
@@ -1068,46 +1239,31 @@ async function runBookmarklet(): Promise<void> {
               token = '';
               await ensureFreshToken();
             }
-            const p2 = parseRankingDetailDoc(r2.doc);
+            const p2 = parseRankingDetailSmart(r2.html);
             if (p2.token) token = p2.token;
-            return { doc: r2.doc, parsed: p2, url: r2.url, isError: r2.isErrorPage };
+            return { html: r2.html, parsed: p2, url: r2.url, isError: r2.isErrorPage };
           };
 
-          const desiredListKey = `${chart.diffEndpointSuffix}:${genreCode}`;
-          if (entryNeedsListSync && activeRankingListKey !== desiredListKey) {
-            await syncRankingGenreList(chart.diffEndpointSuffix, chart.diffNum, {
-              value: genreCode,
-              label: genreLabel,
-            });
-            entry =
-              songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
-              songFormByIdx.get(chart.idx) ||
-              entry;
-          }
-
-          let attempt = await submitSongEntry(entry);
-          if (isMatchingRankingDetail(attempt.doc, attempt.parsed, chart.idx, chart.diffNum)) {
-            saveStrategyHint(entryNeedsListSync ? 'entry_sync' : 'entry_nosync');
+          let attempt = await submitSongEntryFast(entry);
+          if (isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)) {
+            // Entry でランキング詳細に入った直後、まだ Direct 未成功だった場合は以降の曲で Direct も再評価可能にする
+            if (!directEnabled && directSuccessCount === 0 && directConsecutiveFails <= 2) {
+              directEnabled = true;
+              directConsecutiveFails = 1;
+            }
             return { detail: attempt.parsed, genreLabel };
           }
 
-          // セッション上の (難易度, ジャンル) 一覧と同期が必要だった場合、同期して再試行
+          // セッション上の (難易度, ジャンル) 一覧との同期が必要な場合のみ 1 回同期して再試行
           if (
-            !isRankingDetailDoc(attempt.doc) ||
-            (attempt.parsed.idx > 0 && attempt.parsed.idx !== chart.idx)
+            !isRankingDetailHtmlFast(attempt.html) ||
+            (attempt.parsed.idx > 0 && attempt.parsed.idx !== chart.idx) ||
+            attempt.parsed.diffNum !== chart.diffNum
           ) {
-            if (usedCachedGenreMap) {
-              // キャッシュされたURLが古くなっていた可能性に備え /ranking/ トップのトークン・設定を更新
-              const topRes = await fetchDocWithMeta(`${CHUNI_BASE}/ranking/`);
-              const tm = parseRankingListOrTopDoc(topRes.doc, topRes.url);
-              if (tm.token) token = tm.token;
-              if (tm.region) region = tm.region;
-              filterFormFields = { ...tm.filterFormFields, category: '1' };
-              filterSendDiffPrefix = tm.filterSendDiffPrefix || filterSendDiffPrefix;
-              filterStaticAction = tm.filterStaticAction;
-              usedCachedGenreMap = false;
+            entryListSyncRequired = true;
+            if (!rankingSessionWarmed) {
+              await warmRankingTopOnce();
             }
-            entryNeedsListSync = true;
             await syncRankingGenreList(chart.diffEndpointSuffix, chart.diffNum, {
               value: genreCode,
               label: genreLabel,
@@ -1117,24 +1273,23 @@ async function runBookmarklet(): Promise<void> {
               songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
               songFormByIdx.get(chart.idx) ||
               entry;
-            attempt = await submitSongEntry(entry);
-            if (isMatchingRankingDetail(attempt.doc, attempt.parsed, chart.idx, chart.diffNum)) {
-              saveStrategyHint('entry_sync');
+            attempt = await submitSongEntryFast(entry);
+            if (isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)) {
               return { detail: attempt.parsed, genreLabel };
             }
           }
 
-          // 曲は一致したが難易度が異なる場合 (例: Master で開かれたため Ultima へ切替)
+          // 曲は一致したが難易度が異なる場合のみ詳細画面上で難易度切替
           if (
-            isRankingDetailDoc(attempt.doc) &&
+            isRankingDetailHtmlFast(attempt.html) &&
             (attempt.parsed.idx === 0 || attempt.parsed.idx === chart.idx) &&
             attempt.parsed.diffNum !== chart.diffNum
           ) {
-            entryNeedsListSync = true;
-            saveStrategyHint('entry_sync');
-            const switched = await switchDifficultyOnDetailDoc(attempt.doc, chart, genreCode);
+            const switched = await switchDifficultyOnDetailHtml(attempt.html, chart, genreCode);
             lastUrl = switched.url;
-            if (isMatchingRankingDetail(switched.doc, switched.parsed, chart.idx, chart.diffNum)) {
+            if (
+              isMatchingRankingDetailFast(switched.html, switched.parsed, chart.idx, chart.diffNum)
+            ) {
               return { detail: switched.parsed, genreLabel };
             }
           }
@@ -1173,9 +1328,9 @@ async function runBookmarklet(): Promise<void> {
               return { detail: rfParsed, genreLabel };
             }
             if (isRankingDetailDoc(rfRes.doc) && rfParsed.diffNum !== chart.diffNum) {
-              const sw = await switchDifficultyOnDetailDoc(rfRes.doc, chart, genreCode);
+              const sw = await switchDifficultyOnDetailHtml(rfRes.html, chart, genreCode);
               lastUrl = sw.url;
-              if (isMatchingRankingDetail(sw.doc, sw.parsed, chart.idx, chart.diffNum)) {
+              if (isMatchingRankingDetailFast(sw.html, sw.parsed, chart.idx, chart.diffNum)) {
                 return { detail: sw.parsed, genreLabel };
               }
             }
@@ -1187,6 +1342,7 @@ async function runBookmarklet(): Promise<void> {
         );
       };
 
+      // Step 4 (案3): 先頭1曲でウォームアップ後、少数並列ワーカープール（50ms=3並列 / 100ms=2並列 / 200ms=直列）で高速取得
       let rankedInFound = skippedTop1Charts.length;
       rankedLabel.textContent = `TOP100: ${rankedInFound} 譜面`;
       const startTime = Date.now();
@@ -1199,31 +1355,44 @@ async function runBookmarklet(): Promise<void> {
       }
       const skipSuffix = skipNoteParts.length > 0 ? ` (${skipNoteParts.join('・')})` : '';
 
-      for (let i = 0; i < chartsToFetch.length; i++) {
-        if (abortRequested) return;
-        if (partialCommitRequested) break;
+      const fetchedResults: Array<OutRecord | null> = new Array(chartsToFetch.length).fill(null);
+      let completedCount = 0;
 
-        const chart = chartsToFetch[i];
-        const doneCount = i;
-        const pct = Math.round((doneCount / chartsToFetch.length) * 100);
+      const updateProgressUi = (currentChart: ParsedLevelChartItem) => {
+        const pct = Math.round((completedCount / Math.max(1, chartsToFetch.length)) * 100);
         barEl.style.width = `${pct}%`;
-        countLabel.textContent = `${doneCount} / ${chartsToFetch.length}${skipSuffix}`;
-        statusText.textContent = `全国ランキング取得中 (Lv.${chart.levelLabel})`;
-        subText.textContent = `[${chart.difficulty}] ${chart.title}`;
+        countLabel.textContent = `${completedCount} / ${chartsToFetch.length}${skipSuffix}`;
+        const activeWorkersNow = allowParallelWorkers ? targetConcurrency : 1;
+        statusText.textContent =
+          activeWorkersNow > 1
+            ? `全国ランキング高速取得中 (Lv.${currentChart.levelLabel} ・ ${activeWorkersNow}並列)`
+            : `全国ランキング取得中 (Lv.${currentChart.levelLabel})`;
+        subText.textContent = `[${currentChart.difficulty}] ${currentChart.title}`;
 
-        if (doneCount > 0) {
-          const avgMsPerItem = (Date.now() - startTime) / doneCount;
+        if (completedCount > 0) {
+          const elapsedMs = Date.now() - startTime;
+          const avgWallMsPerChart = elapsedMs / completedCount;
           const remainSec = Math.max(
             1,
-            Math.ceil(((chartsToFetch.length - doneCount) * avgMsPerItem) / 1000)
+            Math.ceil(((chartsToFetch.length - completedCount) * avgWallMsPerChart) / 1000)
           );
           etaLabel.textContent = `残り約 ${remainSec} 秒`;
         } else {
+          const effConc = allowParallelWorkers ? targetConcurrency : 1;
           const estSec = Math.max(
             1,
-            Math.ceil((chartsToFetch.length * (delayMs + measuredHttpMs)) / 1000)
+            Math.ceil(
+              (chartsToFetch.length * (delayMs + measuredHttpMs)) / (effConc * 1000)
+            )
           );
           etaLabel.textContent = `残り約 ${estSec} 秒`;
+        }
+      };
+
+      const processSingleChartAt = async (index: number): Promise<void> => {
+        const chart = chartsToFetch[index];
+        if (completedCount === 0) {
+          updateProgressUi(chart);
         }
 
         const { detail, genreLabel } = await fetchVerifiedChartRanking(chart);
@@ -1233,7 +1402,7 @@ async function runBookmarklet(): Promise<void> {
           rankedLabel.textContent = `TOP100: ${rankedInFound} 譜面`;
         }
 
-        collectedRecords.push({
+        fetchedResults[index] = {
           idx: chart.idx,
           difficulty: chart.difficulty,
           diffNum: chart.diffNum,
@@ -1257,22 +1426,146 @@ async function runBookmarklet(): Promise<void> {
           rankingUpdatedAt: detail.rankingUpdatedAt,
           rankingFetched: true,
           skippedLockedTop1: false,
-        });
+        };
 
-        if (i < chartsToFetch.length - 1 && !partialCommitRequested) {
+        completedCount++;
+        updateProgressUi(chart);
+      };
+
+      if (chartsToFetch.length > 0) {
+        // 先頭1曲目でセッション初期化 ＆ Direct POST 可否を検証
+        await processSingleChartAt(0);
+
+        // 1曲目が Entry 経由だった場合、詳細画面に入った状態で2曲目（別idx）に Direct POST が通るか1回だけ単発検証
+        let startParallelFrom = 1;
+        if (
+          chartsToFetch.length > 1 &&
+          !abortRequested &&
+          !partialCommitRequested &&
+          directEnabled &&
+          directSuccessCount === 0
+        ) {
           await sleep(delayMs);
+          await processSingleChartAt(1);
+          startParallelFrom = 2;
+          if (directSuccessCount === 0) {
+            directEnabled = false;
+          }
+        }
+
+        if (
+          chartsToFetch.length > startParallelFrom &&
+          !abortRequested &&
+          !partialCommitRequested
+        ) {
+          await sleep(delayMs);
+
+          const runIndexRangePool = async (indices: number[]): Promise<void> => {
+            if (indices.length === 0) return;
+            let cursor = 0;
+            const workerCount = Math.min(
+              allowParallelWorkers ? targetConcurrency : 1,
+              indices.length
+            );
+
+            const runWorker = async (workerId: number): Promise<void> => {
+              if (workerId > 0) {
+                // 同時バーストを避け delayMs ずつ開始タイミングをずらすパイプライン制御
+                await sleep(workerId * delayMs);
+              }
+              while (!abortRequested && !partialCommitRequested) {
+                if (workerId > 0 && !allowParallelWorkers) {
+                  return;
+                }
+                const pos = cursor++;
+                if (pos >= indices.length) {
+                  return;
+                }
+                await processSingleChartAt(indices[pos]);
+                if (cursor < indices.length && !partialCommitRequested && !abortRequested) {
+                  await sleep(delayMs);
+                }
+              }
+            };
+
+            await Promise.all(
+              Array.from({ length: workerCount }, (_, wid) => runWorker(wid))
+            );
+          };
+
+          const remainingIndices = Array.from(
+            { length: chartsToFetch.length - startParallelFrom },
+            (_, k) => startParallelFrom + k
+          );
+
+          if (!directEnabled && entryListSyncRequired) {
+            // Entry一覧同期が必要な場合は (難易度 × ジャンル) バケット単位で1回だけ同期し、バケット内を並列取得して競合をゼロにする
+            const buckets: Array<{
+              diffSuffix: 'Expert' | 'Master' | 'Ultima';
+              diffNum: number;
+              genreCode: string;
+              genreLabel: string;
+              indices: number[];
+            }> = [];
+
+            for (const idx of remainingIndices) {
+              const ch = chartsToFetch[idx];
+              const gCode = songFormByIdx.get(ch.idx)?.genreCode || '99';
+              const gLabel =
+                songFormByIdx.get(ch.idx)?.genreLabel || serverSongGenres[String(ch.idx)] || '';
+              const last = buckets[buckets.length - 1];
+              if (
+                last &&
+                last.diffSuffix === ch.diffEndpointSuffix &&
+                last.genreCode === gCode
+              ) {
+                last.indices.push(idx);
+              } else {
+                buckets.push({
+                  diffSuffix: ch.diffEndpointSuffix,
+                  diffNum: ch.diffNum,
+                  genreCode: gCode,
+                  genreLabel: gLabel,
+                  indices: [idx],
+                });
+              }
+            }
+
+            for (let bi = 0; bi < buckets.length; bi++) {
+              if (abortRequested || partialCommitRequested) break;
+              const b = buckets[bi];
+              await syncRankingGenreList(b.diffSuffix, b.diffNum, {
+                value: b.genreCode,
+                label: b.genreLabel,
+              });
+              await runIndexRangePool(b.indices);
+              if (bi < buckets.length - 1 && !abortRequested && !partialCommitRequested) {
+                await sleep(delayMs);
+              }
+            }
+          } else {
+            // Direct モードまたは一覧同期不要な Entry モードでは全残譜面を連続パイプライン並列で一気に取得
+            await runIndexRangePool(remainingIndices);
+          }
         }
       }
 
       if (abortRequested) return;
 
+      for (const item of fetchedResults) {
+        if (item) collectedRecords.push(item);
+      }
+
+      persistCurrentGenreCache();
+
       const fetchedDoneCount = collectedRecords.filter((r) => r.rankingFetched).length;
       if (fetchedDoneCount >= 5) {
         const totalElapsedMs = Date.now() - startTime;
-        const totalSleptMs = Math.max(0, fetchedDoneCount - 1) * delayMs;
-        const observedHttpMs = (totalElapsedMs - totalSleptMs) / fetchedDoneCount;
-        saveMeasuredHttpMs(observedHttpMs);
+        const effectiveConc = allowParallelWorkers ? targetConcurrency : 1;
+        const observedPerWorkerCycleMs = (totalElapsedMs * effectiveConc) / fetchedDoneCount;
+        saveMeasuredHttpMs(observedPerWorkerCycleMs - delayMs);
       }
+
       barEl.style.width = '100%';
       countLabel.textContent = `完了 (${fetchedDoneCount} / ${chartsToFetch.length}${skipSuffix})`;
       etaLabel.textContent = '送信中...';

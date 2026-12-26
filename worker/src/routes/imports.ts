@@ -135,6 +135,19 @@ importRoutes.post('/skip-hints', async (c) => {
      GROUP BY c.level_label`
   ).all<{ level_label: string; cnt: number }>();
 
+  // 案4: 新曲追加時等でも /ranking/ 全ジャンルスキャンを省略できるよう曲別のジャンル名ヒントも返却
+  const songGenreRows = await c.env.DB.prepare(
+    `SELECT DISTINCT s.idx, s.genre
+     FROM songs s
+     JOIN charts c ON c.song_idx = s.idx
+     WHERE c.is_target = 1 AND s.is_deleted = 0 AND s.genre != ''`
+  ).all<{ idx: number; genre: string }>();
+
+  const songGenres: Record<string, string> = {};
+  for (const sg of songGenreRows.results || []) {
+    songGenres[String(sg.idx)] = sg.genre;
+  }
+
   const dbTotals = chartTotalsRes.results || [];
   if (dbTotals.length > 0) {
     levelCounts['16'].total = 0;
@@ -154,7 +167,7 @@ importRoutes.post('/skip-hints', async (c) => {
   }
 
   if (!parsed.success || !parsed.data.player) {
-    return c.json({ lockedTop1Charts: [], levelCounts });
+    return c.json({ lockedTop1Charts: [], levelCounts, songGenres });
   }
 
   const playerHash = await computePlayerHash(parsed.data.player);
@@ -166,7 +179,7 @@ importRoutes.post('/skip-hints', async (c) => {
 
   const usernames = (matchedUsers.results || []).map((u) => u.username);
   if (usernames.length === 0) {
-    return c.json({ lockedTop1Charts: [], levelCounts });
+    return c.json({ lockedTop1Charts: [], levelCounts, songGenres });
   }
 
   // プレイ済み譜面数の目安（先頭一致ユーザー）
@@ -227,7 +240,7 @@ importRoutes.post('/skip-hints', async (c) => {
     }
   }
 
-  return c.json({ lockedTop1Charts, levelCounts });
+  return c.json({ lockedTop1Charts, levelCounts, songGenres });
 });
 
 /**

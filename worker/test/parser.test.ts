@@ -5,11 +5,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   extractRankingDetailSwitchFields,
+  extractRankingDetailSwitchFieldsFast,
   isMatchingRankingDetail,
+  isMatchingRankingDetailFast,
   isRankingDetailDoc,
+  isRankingDetailHtmlFast,
   parseHomeDoc,
   parseLevelListDoc,
   parseRankingDetailDoc,
+  parseRankingDetailHtmlFast,
   parseRankingListOrTopDoc,
 } from '../src/bookmarklet/parser';
 
@@ -154,6 +158,37 @@ describe.skipIf(!fs.existsSync(sampleDir))(
 
     const switchFields = extractRankingDetailSwitchFields(rankedDoc);
     expect(switchFields).toEqual({
+      category: '1',
+      region: '11',
+      genre: '5',
+      idx: '2967',
+      token: '3677c325f967d6800f7946a37ccec14b',
+    });
+  });
+
+  it('DOMParser不要の高速HTML文字列パーサー (parseRankingDetailHtmlFast 等) が実サンプルHTMLで DOM版と完全一致する結果を返す', () => {
+    const rankedHtml = fs.readFileSync(path.join(sampleDir, '100位以内.html'), 'utf-8');
+    const outHtml = fs.readFileSync(path.join(sampleDir, '100位圏外.html'), 'utf-8');
+    const homeHtml = fs.readFileSync(path.join(sampleDir, 'ログイン直後.html'), 'utf-8');
+    const levelHtml = fs.readFileSync(path.join(sampleDir, 'レベル別一覧画面_Lv15.html'), 'utf-8');
+
+    expect(isRankingDetailHtmlFast(homeHtml)).toBe(false);
+    expect(isRankingDetailHtmlFast(levelHtml)).toBe(false);
+    expect(isRankingDetailHtmlFast(rankedHtml)).toBe(true);
+    expect(isRankingDetailHtmlFast(outHtml)).toBe(true);
+
+    const fastRanked = parseRankingDetailHtmlFast(rankedHtml);
+    const domRanked = parseRankingDetailDoc(loadSampleDoc('100位以内.html'));
+    expect(fastRanked).toEqual(domRanked);
+
+    const fastOut = parseRankingDetailHtmlFast(outHtml);
+    const domOut = parseRankingDetailDoc(loadSampleDoc('100位圏外.html'));
+    expect(fastOut).toEqual(domOut);
+
+    expect(isMatchingRankingDetailFast(rankedHtml, fastRanked, 2967, 3)).toBe(true);
+    expect(isMatchingRankingDetailFast(rankedHtml, fastRanked, 9999, 3)).toBe(false);
+    expect(isMatchingRankingDetailFast(rankedHtml, fastRanked, 2967, 4)).toBe(false);
+    expect(extractRankingDetailSwitchFieldsFast(rankedHtml)).toEqual({
       category: '1',
       region: '11',
       genre: '5',
