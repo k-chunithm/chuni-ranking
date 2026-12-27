@@ -28,7 +28,7 @@ const LEGACY_OVERLAY_ID = 'chuni-rank-tracker-overlay';
 
 const GENRE_CACHE_STORAGE_KEY = 'chuni_rk_genre_cache_v1';
 const LEGACY_STRATEGY_STORAGE_KEY = 'chuni_rk_strategy_v1';
-const HTTP_LATENCY_STORAGE_KEY = 'chuni_rk_http_ms_v1';
+const HTTP_LATENCY_STORAGE_KEY = 'chuni_rk_http_ms_v2';
 
 interface FetchedHtmlMeta {
   url: string;
@@ -70,26 +70,30 @@ interface SkipHintsApiResponse {
 }
 
 function getConcurrencyForDelay(delayMs: number): number {
-  if (delayMs <= 50) return 3;
   if (delayMs <= 100) return 2;
   return 1;
+}
+
+function getMinPostGapMs(delayMs: number): number {
+  // CHUNITHM-NET の POST -> 302 -> GET 間で別ワーカーの POST が $_SESSION['idx'] を上書きしない最小送信間隔
+  return Math.max(delayMs, 115);
 }
 
 function loadMeasuredHttpMs(): number {
   try {
     const raw = Number(localStorage.getItem(HTTP_LATENCY_STORAGE_KEY));
-    if (Number.isFinite(raw) && raw >= 120 && raw <= 800) {
+    if (Number.isFinite(raw) && raw >= 140 && raw <= 550) {
       return Math.round(raw);
     }
   } catch {
     // 無視
   }
-  return 250;
+  return 260;
 }
 
 function saveMeasuredHttpMs(ms: number): void {
   if (!Number.isFinite(ms)) return;
-  const clamped = Math.max(120, Math.min(800, Math.round(ms)));
+  const clamped = Math.max(140, Math.min(550, Math.round(ms)));
   try {
     localStorage.setItem(HTTP_LATENCY_STORAGE_KEY, String(clamped));
   } catch {
@@ -447,18 +451,28 @@ async function runBookmarklet(): Promise<void> {
       skippedCharts += skipCnt;
     }
 
-    // 初期一覧取得(並列) + (初回キャッシュ無し時のみジャンルスキャン) + 並列パイプライン実効速度
-    const setupSec = 1.0 + (hasCachedGenreInit ? 0 : 2.5);
-    const lowPerWorkerMs = Math.max(150, Math.round(measuredHttpMs * 0.85)) + selectedDelay;
-    const highPerWorkerMs = Math.round(measuredHttpMs * 1.25) + selectedDelay;
+    // 初期一覧取得 + (初回キャッシュ無し時のみジャンルスキャン) + 位相制御付き並列パイプライン実効速度
+    const setupSec = 1.5 + (hasCachedGenreInit ? 0.8 : 3.0);
+    const minGapMs = getMinPostGapMs(selectedDelay);
+    const lowSingleMs = Math.max(160, Math.round(measuredHttpMs * 0.85)) + selectedDelay;
+    const highSingleMs = Math.round(measuredHttpMs * 1.25) + selectedDelay;
+
+    const lowEffectiveChartMs =
+      concurrency > 1
+        ? Math.max(minGapMs, Math.round(lowSingleMs / concurrency))
+        : lowSingleMs;
+    const highEffectiveChartMs =
+      concurrency > 1
+        ? Math.max(minGapMs + 25, Math.round(highSingleMs / concurrency))
+        : highSingleMs;
 
     const minSec = Math.max(
       2,
-      Math.round(setupSec + (targetCharts * lowPerWorkerMs) / (concurrency * 1000))
+      Math.round(setupSec + (targetCharts * lowEffectiveChartMs) / 1000)
     );
     const maxSec = Math.max(
       minSec + 2,
-      Math.round(setupSec + 1.5 + (targetCharts * highPerWorkerMs) / (concurrency * 1000))
+      Math.round(setupSec + 1.5 + (targetCharts * highEffectiveChartMs) / 1000)
     );
 
     if (targetCharts === 0) {
@@ -672,6 +686,8 @@ async function runBookmarklet(): Promise<void> {
       const genreCodeByNormLabel = new Map<string, { code: string; label: string }>();
       let defaultSongEntryTemplate: SongRankingEntryMeta | null = null;
       let activeRankingListKey = '';
+      let activeSyncedDiff: 'Expert' | 'Master' | 'Ultima' | '' = '';
+      let activeSyncedGenre = '';
       let rankingSessionWarmed = false;
 
       const existingCache = loadGenreCache();
@@ -809,6 +825,27 @@ async function runBookmarklet(): Promise<void> {
         await tokenRefreshInFlight;
       };
 
+      const warmRankingTopOnce = async (): Promise<ReturnType<typeof parseRankingListOrTopDoc>> => {
+        const rankingTopRes = await fetchDocWithMeta(`${CHUNI_BASE}/ranking/`);
+        const topMeta = parseRankingListOrTopDoc(rankingTopRes.doc, rankingTopRes.url);
+        if (topMeta.token) token = topMeta.token;
+        if (topMeta.region) region = topMeta.region;
+        filterFormFields = { ...topMeta.filterFormFields, category: '1' };
+        filterSendDiffPrefix = topMeta.filterSendDiffPrefix || filterSendDiffPrefix;
+        filterStaticAction = topMeta.filterStaticAction;
+        rankingSessionWarmed = true;
+        activeRankingListKey = '';
+        activeSyncedDiff = '';
+        activeSyncedGenre = '';
+        registerSongForms(
+          topMeta.songForms,
+          topMeta.filterFormFields.genre || '99',
+          '',
+          null
+        );
+        return topMeta;
+      };
+
       // 同時実行ワーカー間で同じ (diff, genre) の一覧同期を重複実行しないための排他ロック
       let syncMutexPromise: Promise<void> = Promise.resolve();
       const syncRankingGenreList = async (
@@ -820,24 +857,35 @@ async function runBookmarklet(): Promise<void> {
         const run = async () => {
           if (activeRankingListKey === desiredKey) return;
           await ensureFreshToken();
-          const reqFields: Record<string, string> = {
-            ...filterFormFields,
-            category: '1',
-            genre: genreOpt.value,
-            token,
+
+          const postGenreListOnce = async (): Promise<FetchedDocMeta> => {
+            const reqFields: Record<string, string> = {
+              ...filterFormFields,
+              category: '1',
+              genre: genreOpt.value,
+              token,
+            };
+            if (region) reqFields.region = region;
+            const targetUrl = filterStaticAction || `${filterSendDiffPrefix}${diffSuffix}`;
+            return fetchDocWithMeta(targetUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams(reqFields).toString(),
+            });
           };
-          if (region) reqFields.region = region;
-          const targetUrl = filterStaticAction || `${filterSendDiffPrefix}${diffSuffix}`;
-          const listRes = await fetchDocWithMeta(targetUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams(reqFields).toString(),
-          });
-          if (listRes.isErrorPage) {
-            token = '';
-            await ensureFreshToken();
-            return;
+
+          let listRes = await postGenreListOnce();
+          if (listRes.isErrorPage || !listRes.url.includes('/ranking')) {
+            // /ranking/ セッション未初期化だった場合はトップを1回開いてトークン・フォーム情報を更新し即リトライ
+            await warmRankingTopOnce();
+            listRes = await postGenreListOnce();
+            if (listRes.isErrorPage) {
+              token = '';
+              await ensureFreshToken();
+              return;
+            }
           }
+
           const listMeta = parseRankingListOrTopDoc(listRes.doc, listRes.url);
           if (listMeta.token) token = listMeta.token;
           if (listMeta.region) region = listMeta.region;
@@ -849,28 +897,12 @@ async function runBookmarklet(): Promise<void> {
             diffNum
           );
           activeRankingListKey = desiredKey;
+          activeSyncedDiff = diffSuffix;
+          activeSyncedGenre = genreOpt.value;
         };
         const next = syncMutexPromise.then(run, run);
         syncMutexPromise = next;
         await next;
-      };
-
-      const warmRankingTopOnce = async (): Promise<ReturnType<typeof parseRankingListOrTopDoc>> => {
-        const rankingTopRes = await fetchDocWithMeta(`${CHUNI_BASE}/ranking/`);
-        const topMeta = parseRankingListOrTopDoc(rankingTopRes.doc, rankingTopRes.url);
-        if (topMeta.token) token = topMeta.token;
-        if (topMeta.region) region = topMeta.region;
-        filterFormFields = { ...topMeta.filterFormFields, category: '1' };
-        filterSendDiffPrefix = topMeta.filterSendDiffPrefix || filterSendDiffPrefix;
-        filterStaticAction = topMeta.filterStaticAction;
-        rankingSessionWarmed = true;
-        registerSongForms(
-          topMeta.songForms,
-          topMeta.filterFormFields.genre || '99',
-          '',
-          null
-        );
-        return topMeta;
       };
 
       const runFullRankingGenreScan = async (): Promise<void> => {
@@ -1037,12 +1069,37 @@ async function runBookmarklet(): Promise<void> {
         })),
       ];
 
-      // 案4: 1曲1通信で完結する Direct POST (musicRankingDetail/sendRanking{Diff}) を最優先で使用
-      let directEnabled = true;
-      let directSuccessCount = 0;
-      let directConsecutiveFails = 0;
-      let entryListSyncRequired = false;
+      // CHUNITHM-NET の musicRankingDetail/sendRanking{Diff} は「既に開いている曲の難易度切替」専用であり、
+      // 曲の遷移は必ず /ranking/sendRankingDetail/ (Entry POST) で 1曲1通信で行う（無駄な Direct 試行を完全廃止）
       let allowParallelWorkers = targetConcurrency > 1;
+      const minPostGapMs = getMinPostGapMs(delayMs);
+      let nextPostAllowedAt = 0;
+
+      const acquirePostDispatchSlot = async (): Promise<void> => {
+        const now = Date.now();
+        const scheduledAt = Math.max(now, nextPostAllowedAt);
+        nextPostAllowedAt = scheduledAt + minPostGapMs;
+        if (scheduledAt > now) {
+          await sleep(scheduledAt - now);
+        }
+      };
+
+      const chartIndexByKey = new Map<string, number>();
+      for (let ci = 0; ci < chartsToFetch.length; ci++) {
+        const ch = chartsToFetch[ci];
+        chartIndexByKey.set(`${ch.idx}:${ch.diffNum}`, ci);
+      }
+
+      const resolveChartEntryMeta = (chart: ParsedLevelChartItem) => {
+        const entry =
+          songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
+          songFormByIdx.get(chart.idx) ||
+          defaultSongEntryTemplate;
+        const genreCode = entry?.genreCode || '99';
+        const genreLabel =
+          entry?.genreLabel || serverSongGenres[String(chart.idx)] || '';
+        return { entry, genreCode, genreLabel };
+      };
 
       const switchDifficultyOnDetailHtml = async (
         detailHtml: string,
@@ -1069,6 +1126,9 @@ async function runBookmarklet(): Promise<void> {
           }
         );
         if (swRes.isErrorPage) {
+          activeRankingListKey = '';
+          activeSyncedDiff = '';
+          activeSyncedGenre = '';
           token = '';
           await ensureFreshToken();
         }
@@ -1077,46 +1137,11 @@ async function runBookmarklet(): Promise<void> {
         return { html: swRes.html, parsed, url: swRes.url };
       };
 
-      const tryDirectFetch = async (
-        chart: ParsedLevelChartItem,
-        genreCode: string
-      ): Promise<{ matched: boolean; parsed: ParsedRankingDetailResult | null; url: string }> => {
-        await ensureFreshToken();
-        const directParams = new URLSearchParams({
-          category: '1',
-          region: region || '1',
-          genre: genreCode,
-          idx: String(chart.idx),
-          token,
-        });
-        const r1 = await fetchHtmlWithMeta(
-          `${CHUNI_BASE}/ranking/musicRankingDetail/sendRanking${chart.diffEndpointSuffix}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: directParams.toString(),
-          }
-        );
-        if (r1.isErrorPage) {
-          token = '';
-          await ensureFreshToken();
-          return { matched: false, parsed: null, url: r1.url };
-        }
-        const p1 = parseRankingDetailSmart(r1.html);
-        if (p1.token) token = p1.token;
-        const sw = extractRankingDetailSwitchFieldsFast(r1.html);
-        if (sw.region) region = sw.region;
-
-        if (isMatchingRankingDetailFast(r1.html, p1, chart.idx, chart.diffNum)) {
-          return { matched: true, parsed: p1, url: r1.url };
-        }
-        return { matched: false, parsed: p1, url: r1.url };
-      };
-
       const submitSongEntryFast = async (
         chart: ParsedLevelChartItem,
         targetEntry: SongRankingEntryMeta,
-        genreCode: string
+        genreCode: string,
+        options?: { pacePost?: boolean; refreshOnErrorPage?: boolean }
       ): Promise<{
         html: string;
         parsed: ParsedRankingDetailResult;
@@ -1124,6 +1149,9 @@ async function runBookmarklet(): Promise<void> {
         isError: boolean;
       }> => {
         await ensureFreshToken();
+        if (options?.pacePost) {
+          await acquirePostDispatchSlot();
+        }
         const submitFields: Record<string, string> = {
           ...targetEntry.rawFields,
           idx: String(chart.idx),
@@ -1139,7 +1167,10 @@ async function runBookmarklet(): Promise<void> {
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams(submitFields).toString(),
         });
-        if (r2.isErrorPage) {
+        if (r2.isErrorPage && options?.refreshOnErrorPage) {
+          activeRankingListKey = '';
+          activeSyncedDiff = '';
+          activeSyncedGenre = '';
           token = '';
           await ensureFreshToken();
         }
@@ -1149,142 +1180,136 @@ async function runBookmarklet(): Promise<void> {
       };
 
       /**
-       * 並列ワーカーパス (Pass 1) 専用の軽量1ショット取得:
-       * CHUNITHM-NET は POST -> 302 Redirect -> GET の間に別ワーカーの POST が重なると $_SESSION の idx が一時的に入れ替わることがある。
-       * 並列中に多段フォールバックを走らせると再び競合するため、不一致時はエラーを投げず即座に Pass 2（単独直列リトライキュー）へ回す。
+       * 並列ワーカーパス (Pass 1) 専用の高速1ショット取得:
+       * - POST 送信タイミングを minPostGapMs 間隔で位相制御し PRG 競合を最小化
+       * - 万一 POST -> 302 -> GET で他ワーカーが要求した対象譜面の HTML を受け取った場合も、(idx, diffNum) 照合により即座にその譜面の正規データとして採用して通信ロスをゼロ化
+       * - 並列中に GET /ranking/ 等のセッション書き換えは一切行わず、未回収分のみ Pass 2（直列）へ回す
        */
       const tryFastParallelChartFetch = async (
         chart: ParsedLevelChartItem
       ): Promise<
-        | { ok: true; detail: ParsedRankingDetailResult; genreLabel: string }
-        | { ok: false }
+        | { kind: 'exact'; detail: ParsedRankingDetailResult; genreLabel: string }
+        | {
+            kind: 'swapped';
+            matchedIndex: number;
+            detail: ParsedRankingDetailResult;
+            genreLabel: string;
+          }
+        | { kind: 'miss' }
       > => {
-        const entry =
-          songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
-          songFormByIdx.get(chart.idx) ||
-          defaultSongEntryTemplate;
-        const genreCode = entry?.genreCode || '99';
-        const genreLabel =
-          entry?.genreLabel || serverSongGenres[String(chart.idx)] || '';
-
-        if (directEnabled) {
-          const dRes = await tryDirectFetch(chart, genreCode);
-          if (dRes.matched && dRes.parsed) {
-            directSuccessCount++;
-            return { ok: true, detail: dRes.parsed, genreLabel };
-          }
-          return { ok: false };
+        const { entry, genreCode, genreLabel } = resolveChartEntryMeta(chart);
+        if (!entry?.action) {
+          return { kind: 'miss' };
         }
 
-        if (entry?.action) {
-          const attempt = await submitSongEntryFast(chart, entry, genreCode);
-          if (isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)) {
-            return { ok: true, detail: attempt.parsed, genreLabel };
+        const attempt = await submitSongEntryFast(chart, entry, genreCode, {
+          pacePost: true,
+          refreshOnErrorPage: false,
+        });
+        if (attempt.isError) {
+          return { kind: 'miss' };
+        }
+
+        if (isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)) {
+          return { kind: 'exact', detail: attempt.parsed, genreLabel };
+        }
+
+        if (
+          isRankingDetailHtmlFast(attempt.html) &&
+          attempt.parsed.idx > 0 &&
+          attempt.parsed.diffNum !== null
+        ) {
+          const swappedIdx = chartIndexByKey.get(
+            `${attempt.parsed.idx}:${attempt.parsed.diffNum}`
+          );
+          if (swappedIdx !== undefined) {
+            const swappedChart = chartsToFetch[swappedIdx];
+            if (
+              isMatchingRankingDetailFast(
+                attempt.html,
+                attempt.parsed,
+                swappedChart.idx,
+                swappedChart.diffNum
+              )
+            ) {
+              const swappedMeta = resolveChartEntryMeta(swappedChart);
+              return {
+                kind: 'swapped',
+                matchedIndex: swappedIdx,
+                detail: attempt.parsed,
+                genreLabel: swappedMeta.genreLabel,
+              };
+            }
           }
         }
-        return { ok: false };
+
+        return { kind: 'miss' };
       };
 
+      let genreSyncPolicy: 'unknown' | 'diff_only' | 'per_genre' = 'unknown';
+
       /**
-       * 単独直列実行用（他ワーカーが一切動いていない安全な状態で Direct -> Entry -> レコード詳細経由まで確実に解決する）
+       * 単独直列実行用（他ワーカーが一切動いていない安全な状態で 1曲1通信 Entry -> 一覧再同期 -> レコード詳細経由まで確実に解決する）
        */
       const fetchVerifiedChartRankingSerial = async (
         chart: ParsedLevelChartItem
       ): Promise<{ detail: ParsedRankingDetailResult; genreLabel: string }> => {
-        let entry =
-          songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
-          songFormByIdx.get(chart.idx) ||
-          defaultSongEntryTemplate;
-        let genreCode = entry?.genreCode || '99';
-        let genreLabel =
-          entry?.genreLabel || serverSongGenres[String(chart.idx)] || '';
+        let { entry, genreCode, genreLabel } = resolveChartEntryMeta(chart);
         let lastUrl = '';
-
-        // 1) Direct POST (他ワーカー競合ゼロの直列状態で試行)
-        if (directEnabled) {
-          let dRes = await tryDirectFetch(chart, genreCode);
-          lastUrl = dRes.url;
-
-          if (!dRes.matched && !rankingSessionWarmed && directSuccessCount === 0) {
-            await warmRankingTopOnce();
-            entry =
-              songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
-              songFormByIdx.get(chart.idx) ||
-              defaultSongEntryTemplate;
-            genreCode = entry?.genreCode || genreCode;
-            dRes = await tryDirectFetch(chart, genreCode);
-            lastUrl = dRes.url;
-          }
-
-          if (!dRes.matched && directSuccessCount > 0) {
-            // 直前の並列リクエストの残響等があった場合に備え一度だけ小休止して再試行
-            await sleep(120);
-            dRes = await tryDirectFetch(chart, genreCode);
-            lastUrl = dRes.url;
-          }
-
-          if (dRes.matched && dRes.parsed) {
-            directSuccessCount++;
-            directConsecutiveFails = 0;
-            return { detail: dRes.parsed, genreLabel };
-          }
-
-          directConsecutiveFails++;
-          if (directSuccessCount === 0 && directConsecutiveFails >= 2) {
-            directEnabled = false;
-          } else if (directConsecutiveFails >= 4) {
-            directEnabled = false;
-          }
-        }
 
         if (!entry?.action) {
           await runFullRankingGenreScan();
-          entry =
-            songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
-            songFormByIdx.get(chart.idx) ||
-            defaultSongEntryTemplate;
-          genreCode = entry?.genreCode || '99';
-          genreLabel = entry?.genreLabel || genreLabel;
+          ({ entry, genreCode, genreLabel } = resolveChartEntryMeta(chart));
         }
 
-        // 2) Entry Mode (/ranking/ の楽曲フォーム action を送信)
+        // 1) Entry Mode (/ranking/sendRankingDetail/ に直接 POST — 1曲1リクエスト)
         if (entry?.action) {
-          let attempt = await submitSongEntryFast(chart, entry, genreCode);
-          lastUrl = attempt.url;
-          if (isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)) {
-            if (!directEnabled && directSuccessCount === 0 && directConsecutiveFails <= 2) {
-              directEnabled = true;
-              directConsecutiveFails = 1;
-            }
-            return { detail: attempt.parsed, genreLabel };
-          }
-
           if (
-            !isRankingDetailHtmlFast(attempt.html) ||
-            (attempt.parsed.idx > 0 && attempt.parsed.idx !== chart.idx) ||
-            attempt.parsed.diffNum !== chart.diffNum
+            activeSyncedDiff !== chart.diffEndpointSuffix ||
+            (genreSyncPolicy === 'per_genre' && activeSyncedGenre !== genreCode)
           ) {
-            entryListSyncRequired = true;
-            if (!rankingSessionWarmed) {
-              await warmRankingTopOnce();
-            }
             await syncRankingGenreList(chart.diffEndpointSuffix, chart.diffNum, {
               value: genreCode,
               label: genreLabel,
             });
-            persistCurrentGenreCache();
-            entry =
-              songFormByChartKey.get(`${chart.idx}:${chart.diffNum}`) ||
-              songFormByIdx.get(chart.idx) ||
-              entry;
-            attempt = await submitSongEntryFast(chart, entry, genreCode);
-            lastUrl = attempt.url;
-            if (isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)) {
-              return { detail: attempt.parsed, genreLabel };
-            }
+            ({ entry, genreCode, genreLabel } = resolveChartEntryMeta(chart));
+          }
+
+          let attempt = await submitSongEntryFast(chart, entry!, genreCode, {
+            pacePost: false,
+            refreshOnErrorPage: true,
+          });
+          lastUrl = attempt.url;
+          if (
+            !attempt.isError &&
+            isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)
+          ) {
+            return { detail: attempt.parsed, genreLabel };
+          }
+
+          // セッション上の (難易度, ジャンル) 一覧を強制再同期して再試行
+          activeRankingListKey = '';
+          await syncRankingGenreList(chart.diffEndpointSuffix, chart.diffNum, {
+            value: genreCode,
+            label: genreLabel,
+          });
+          persistCurrentGenreCache();
+          ({ entry, genreCode, genreLabel } = resolveChartEntryMeta(chart));
+
+          attempt = await submitSongEntryFast(chart, entry!, genreCode, {
+            pacePost: false,
+            refreshOnErrorPage: true,
+          });
+          lastUrl = attempt.url;
+          if (
+            !attempt.isError &&
+            isMatchingRankingDetailFast(attempt.html, attempt.parsed, chart.idx, chart.diffNum)
+          ) {
+            return { detail: attempt.parsed, genreLabel };
           }
 
           if (
+            !attempt.isError &&
             isRankingDetailHtmlFast(attempt.html) &&
             (attempt.parsed.idx === 0 || attempt.parsed.idx === chart.idx) &&
             attempt.parsed.diffNum !== chart.diffNum
@@ -1299,7 +1324,7 @@ async function runBookmarklet(): Promise<void> {
           }
         }
 
-        // 3) 最終フォールバック: レコード詳細 (/record/musicLevel/sendMusicDetail/) 経由
+        // 2) 最終フォールバック: レコード詳細 (/record/musicLevel/sendMusicDetail/) 経由
         for (let fbTry = 0; fbTry < 2; fbTry++) {
           if (fbTry > 0) await sleep(180);
           await ensureFreshToken();
@@ -1313,6 +1338,10 @@ async function runBookmarklet(): Promise<void> {
               token,
             }).toString(),
           });
+          // レコード画面を経由すると /ranking/ セッション状態が変わる可能性があるのでリセットマーク
+          activeRankingListKey = '';
+          activeSyncedDiff = '';
+          activeSyncedGenre = '';
           if (!recRes.isErrorPage) {
             const recToken = extractTokenFromDoc(recRes.doc);
             if (recToken) token = recToken;
@@ -1458,203 +1487,276 @@ async function runBookmarklet(): Promise<void> {
       };
 
       if (chartsToFetch.length > 0) {
-        // 先頭1曲目でセッション初期化 ＆ Direct POST 可否を直列で安全に検証
-        await processSingleChartSerialAt(0);
+        let parallelFatalError: unknown = null;
+        let parallelAttempts = 0;
+        let parallelProductive = 0;
 
-        // 1曲目が Entry 経由だった場合、詳細画面に入った状態で2曲目（別idx）に Direct POST が通るか1回だけ直列検証
-        let startParallelFrom = 1;
-        if (
-          chartsToFetch.length > 1 &&
-          !abortRequested &&
-          !partialCommitRequested &&
-          directEnabled &&
-          directSuccessCount === 0
-        ) {
-          await sleep(delayMs);
-          await processSingleChartSerialAt(1);
-          startParallelFrom = 2;
-          if (directSuccessCount === 0) {
-            directEnabled = false;
-          }
-        }
+        const runIndexRangePool = async (indices: number[]): Promise<void> => {
+          const pendingIndices = indices.filter((idx) => fetchedResults[idx] === null);
+          if (pendingIndices.length === 0) return;
 
-        if (
-          chartsToFetch.length > startParallelFrom &&
-          !abortRequested &&
-          !partialCommitRequested
-        ) {
-          await sleep(delayMs);
+          const workerCount = Math.min(
+            allowParallelWorkers ? targetConcurrency : 1,
+            pendingIndices.length
+          );
 
-          const serialRetryQueue: number[] = [];
-          let parallelFatalError: unknown = null;
-
-          const runIndexRangePool = async (indices: number[]): Promise<void> => {
-            if (indices.length === 0) return;
-            const workerCount = Math.min(
-              allowParallelWorkers ? targetConcurrency : 1,
-              indices.length
-            );
-
-            // 1並列（直列モード）のときは最初から完全直列関数で実行
-            if (workerCount <= 1) {
-              for (let pos = 0; pos < indices.length; pos++) {
-                if (abortRequested || partialCommitRequested || fatalErrorOccurred) break;
-                await processSingleChartSerialAt(indices[pos]);
-                if (pos < indices.length - 1 && !abortRequested && !partialCommitRequested) {
-                  await sleep(delayMs);
-                }
+          // 1並列（直列モード）のときは最初から完全直列関数で実行
+          if (workerCount <= 1) {
+            for (let pos = 0; pos < pendingIndices.length; pos++) {
+              if (abortRequested || partialCommitRequested || fatalErrorOccurred) break;
+              const targetIdx = pendingIndices[pos];
+              if (fetchedResults[targetIdx] !== null) continue;
+              await processSingleChartSerialAt(targetIdx);
+              if (pos < pendingIndices.length - 1 && !abortRequested && !partialCommitRequested) {
+                await sleep(delayMs);
               }
-              return;
             }
+            return;
+          }
 
-            let cursor = 0;
-            const staggerBaseMs = Math.max(delayMs, 85);
+          let cursor = 0;
 
-            const runWorker = async (workerId: number): Promise<void> => {
-              if (workerId > 0) {
-                // POST -> 302 -> GET のタイミングが重なりにくいよう開始位相をずらす
-                await sleep(workerId * staggerBaseMs);
+          const runWorker = async (workerId: number): Promise<void> => {
+            while (!abortRequested && !partialCommitRequested && !fatalErrorOccurred) {
+              if (workerId > 0 && !allowParallelWorkers) {
+                return;
               }
-              while (!abortRequested && !partialCommitRequested && !fatalErrorOccurred) {
-                if (workerId > 0 && !allowParallelWorkers) {
-                  return;
-                }
-                const pos = cursor++;
-                if (pos >= indices.length) {
-                  return;
-                }
-                const chartIdx = indices[pos];
-                const chart = chartsToFetch[chartIdx];
+              const pos = cursor++;
+              if (pos >= pendingIndices.length) {
+                return;
+              }
+              const chartIdx = pendingIndices[pos];
+              if (fetchedResults[chartIdx] !== null) {
+                // 別ワーカーがクロス照合で既に取得完了していた場合はスキップ
+                continue;
+              }
+              const chart = chartsToFetch[chartIdx];
 
-                try {
-                  if (!allowParallelWorkers) {
-                    // すでに直列へ縮退済みのメインワーカー(workerId===0)は直列取得を実行
-                    const { detail, genreLabel } = await fetchVerifiedChartRankingSerial(chart);
-                    recordVerifiedChartResult(chartIdx, chart, detail, genreLabel);
-                  } else {
-                    const fastRes = await tryFastParallelChartFetch(chart);
-                    if (fastRes.ok) {
+              try {
+                if (!allowParallelWorkers) {
+                  const { detail, genreLabel } = await fetchVerifiedChartRankingSerial(chart);
+                  recordVerifiedChartResult(chartIdx, chart, detail, genreLabel);
+                } else {
+                  if (completedCount === 0 && pos === 0) {
+                    updateProgressUi(chart);
+                  }
+                  const fastRes = await tryFastParallelChartFetch(chart);
+                  parallelAttempts++;
+
+                  if (fastRes.kind === 'exact') {
+                    parallelProductive++;
+                    recordVerifiedChartResult(chartIdx, chart, fastRes.detail, fastRes.genreLabel);
+                  } else if (fastRes.kind === 'swapped') {
+                    if (fetchedResults[fastRes.matchedIndex] === null) {
+                      parallelProductive++;
                       recordVerifiedChartResult(
-                        chartIdx,
-                        chart,
+                        fastRes.matchedIndex,
+                        chartsToFetch[fastRes.matchedIndex],
                         fastRes.detail,
                         fastRes.genreLabel
                       );
-                    } else {
-                      // 一時的なセッション競合はエラー終了せず Pass 2 の単独直列リトライキューへ積む
-                      serialRetryQueue.push(chartIdx);
-                      // 競合が多発する通信環境では自動でワーカーを1本に絞る
-                      if (serialRetryQueue.length >= 10) {
-                        allowParallelWorkers = false;
-                      }
                     }
                   }
-                } catch (workerErr) {
-                  // ログイン切れ・HTTP通信断などの致命的エラー時は全ワーカーに即停止シグナルを出す
-                  parallelFatalError = workerErr;
-                  fatalErrorOccurred = true;
-                  abortRequested = true;
-                  return;
+
+                  // 万一、並列リクエストの大半(>55%)が新規譜面を1件も回収できない異常環境のみ1並列へ縮退
+                  if (
+                    parallelAttempts >= 16 &&
+                    parallelProductive / parallelAttempts < 0.45
+                  ) {
+                    allowParallelWorkers = false;
+                  }
                 }
-
-                if (
-                  cursor < indices.length &&
-                  !partialCommitRequested &&
-                  !abortRequested &&
-                  !fatalErrorOccurred
-                ) {
-                  await sleep(delayMs);
-                }
+              } catch (workerErr) {
+                // ログイン切れ・HTTP通信断などの致命的エラー時は全ワーカーに即停止シグナルを出す
+                parallelFatalError = workerErr;
+                fatalErrorOccurred = true;
+                abortRequested = true;
+                return;
               }
-            };
 
-            // Promise.allSettled で全ワーカーが完全に停止しきるまで待機する（裏で動き続ける現象を完全に防止）
-            await Promise.allSettled(
-              Array.from({ length: workerCount }, (_, wid) => runWorker(wid))
-            );
-          };
-
-          const remainingIndices = Array.from(
-            { length: chartsToFetch.length - startParallelFrom },
-            (_, k) => startParallelFrom + k
-          );
-
-          if (!directEnabled && entryListSyncRequired) {
-            const buckets: Array<{
-              diffSuffix: 'Expert' | 'Master' | 'Ultima';
-              diffNum: number;
-              genreCode: string;
-              genreLabel: string;
-              indices: number[];
-            }> = [];
-
-            for (const idx of remainingIndices) {
-              const ch = chartsToFetch[idx];
-              const gCode = songFormByIdx.get(ch.idx)?.genreCode || '99';
-              const gLabel =
-                songFormByIdx.get(ch.idx)?.genreLabel || serverSongGenres[String(ch.idx)] || '';
-              const last = buckets[buckets.length - 1];
               if (
-                last &&
-                last.diffSuffix === ch.diffEndpointSuffix &&
-                last.genreCode === gCode
-              ) {
-                last.indices.push(idx);
-              } else {
-                buckets.push({
-                  diffSuffix: ch.diffEndpointSuffix,
-                  diffNum: ch.diffNum,
-                  genreCode: gCode,
-                  genreLabel: gLabel,
-                  indices: [idx],
-                });
-              }
-            }
-
-            for (let bi = 0; bi < buckets.length; bi++) {
-              if (abortRequested || partialCommitRequested || fatalErrorOccurred) break;
-              const b = buckets[bi];
-              await syncRankingGenreList(b.diffSuffix, b.diffNum, {
-                value: b.genreCode,
-                label: b.genreLabel,
-              });
-              await runIndexRangePool(b.indices);
-              if (
-                bi < buckets.length - 1 &&
-                !abortRequested &&
+                cursor < pendingIndices.length &&
                 !partialCommitRequested &&
+                !abortRequested &&
                 !fatalErrorOccurred
               ) {
                 await sleep(delayMs);
               }
             }
+          };
+
+          // Promise.allSettled で全ワーカーが完全に停止しきるまで待機する（裏で動き続ける現象を完全に防止）
+          await Promise.allSettled(
+            Array.from({ length: workerCount }, (_, wid) => runWorker(wid))
+          );
+        };
+
+        // 難易度グループ (ULTIMA -> MASTER -> EXPERT) × ジャンルサブバケットに編成
+        interface GenreBucket {
+          genreCode: string;
+          genreLabel: string;
+          indices: number[];
+        }
+        interface DiffGroup {
+          diffSuffix: 'Expert' | 'Master' | 'Ultima';
+          diffNum: number;
+          genreBuckets: GenreBucket[];
+          allIndices: number[];
+        }
+
+        const diffGroups: DiffGroup[] = [];
+        for (let idx = 0; idx < chartsToFetch.length; idx++) {
+          const ch = chartsToFetch[idx];
+          const { genreCode, genreLabel } = resolveChartEntryMeta(ch);
+
+          let dg = diffGroups[diffGroups.length - 1];
+          if (!dg || dg.diffSuffix !== ch.diffEndpointSuffix) {
+            dg = {
+              diffSuffix: ch.diffEndpointSuffix,
+              diffNum: ch.diffNum,
+              genreBuckets: [],
+              allIndices: [],
+            };
+            diffGroups.push(dg);
+          }
+          dg.allIndices.push(idx);
+
+          const lastGb = dg.genreBuckets[dg.genreBuckets.length - 1];
+          if (lastGb && lastGb.genreCode === genreCode) {
+            lastGb.indices.push(idx);
           } else {
-            await runIndexRangePool(remainingIndices);
+            dg.genreBuckets.push({
+              genreCode,
+              genreLabel,
+              indices: [idx],
+            });
           }
+        }
 
-          if (parallelFatalError) {
-            throw parallelFatalError;
-          }
+        // Pass 1: 難易度ごとに最小限の一覧同期を行い、2並列パイプラインで一括高速取得
+        for (let di = 0; di < diffGroups.length; di++) {
+          if (abortRequested || partialCommitRequested || fatalErrorOccurred) break;
+          const dg = diffGroups[di];
+          const firstGb = dg.genreBuckets[0];
 
-          // Pass 2: 並列実行中にセッション競合でスキップされた数曲を、全ワーカー停止後に1曲ずつ直列で確実に取得する
-          if (
-            serialRetryQueue.length > 0 &&
-            !abortRequested &&
-            !partialCommitRequested &&
-            !fatalErrorOccurred
-          ) {
-            serialRetryQueue.sort((a, b) => a - b);
-            for (let ri = 0; ri < serialRetryQueue.length; ri++) {
+          // 難易度の先頭ジャンルで1回セッション同期
+          await syncRankingGenreList(dg.diffSuffix, dg.diffNum, {
+            value: firstGb.genreCode,
+            label: firstGb.genreLabel,
+          });
+
+          if (dg.genreBuckets.length === 1 || genreSyncPolicy === 'diff_only') {
+            // 同一難易度内を途切れなく一気通貫で並列取得（ジャンル切替の通信・待機バブルをゼロ化）
+            await runIndexRangePool(dg.allIndices);
+          } else if (genreSyncPolicy === 'per_genre') {
+            await runIndexRangePool(firstGb.indices);
+            for (let gbi = 1; gbi < dg.genreBuckets.length; gbi++) {
               if (abortRequested || partialCommitRequested || fatalErrorOccurred) break;
-              const retryIdx = serialRetryQueue[ri];
-              if (fetchedResults[retryIdx] !== null) continue;
-              const retryChart = chartsToFetch[retryIdx];
-              await sleep(Math.max(delayMs, 60));
-              await processSingleChartSerialAt(
-                retryIdx,
-                `未取得分を再確認中 (${ri + 1} / ${serialRetryQueue.length} ・ Lv.${retryChart.levelLabel})`
-              );
+              const gb = dg.genreBuckets[gbi];
+              await syncRankingGenreList(dg.diffSuffix, dg.diffNum, {
+                value: gb.genreCode,
+                label: gb.genreLabel,
+              });
+              await runIndexRangePool(gb.indices);
             }
+          } else {
+            // genreSyncPolicy === 'unknown': 先頭ジャンル取得後、2つ目のジャンルの1曲目で「ジャンル同期省略可否」を1回だけ実測判定
+            await runIndexRangePool(firstGb.indices);
+            if (!abortRequested && !partialCommitRequested && !fatalErrorOccurred) {
+              const secondGb = dg.genreBuckets[1];
+              const probeIdx = secondGb.indices.find((i) => fetchedResults[i] === null);
+              let canSkipGenreSync = false;
+
+              if (probeIdx !== undefined) {
+                const probeChart = chartsToFetch[probeIdx];
+                const probeMeta = resolveChartEntryMeta(probeChart);
+                if (probeMeta.entry?.action) {
+                  try {
+                    const probeRes = await submitSongEntryFast(
+                      probeChart,
+                      probeMeta.entry,
+                      probeMeta.genreCode,
+                      { pacePost: false, refreshOnErrorPage: false }
+                    );
+                    if (
+                      !probeRes.isError &&
+                      probeRes.parsed.idx === probeChart.idx &&
+                      isMatchingRankingDetailFast(
+                        probeRes.html,
+                        probeRes.parsed,
+                        probeChart.idx,
+                        probeChart.diffNum
+                      )
+                    ) {
+                      canSkipGenreSync = true;
+                      recordVerifiedChartResult(
+                        probeIdx,
+                        probeChart,
+                        probeRes.parsed,
+                        probeMeta.genreLabel
+                      );
+                    }
+                  } catch (probeErr) {
+                    parallelFatalError = probeErr;
+                    fatalErrorOccurred = true;
+                    abortRequested = true;
+                  }
+                }
+              }
+
+              if (!abortRequested && !partialCommitRequested && !fatalErrorOccurred) {
+                if (canSkipGenreSync) {
+                  genreSyncPolicy = 'diff_only';
+                  const restInDiff: number[] = [];
+                  for (let gbi = 1; gbi < dg.genreBuckets.length; gbi++) {
+                    restInDiff.push(...dg.genreBuckets[gbi].indices);
+                  }
+                  await runIndexRangePool(restInDiff);
+                } else {
+                  genreSyncPolicy = 'per_genre';
+                  for (let gbi = 1; gbi < dg.genreBuckets.length; gbi++) {
+                    if (abortRequested || partialCommitRequested || fatalErrorOccurred) break;
+                    const gb = dg.genreBuckets[gbi];
+                    await syncRankingGenreList(dg.diffSuffix, dg.diffNum, {
+                      value: gb.genreCode,
+                      label: gb.genreLabel,
+                    });
+                    await runIndexRangePool(gb.indices);
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (parallelFatalError) {
+          throw parallelFatalError;
+        }
+
+        // Pass 2: 並列実行中に未取得となった残り譜面を、全ワーカー停止後に1曲ずつ直列で100%確実に回収する
+        const missingIndices: number[] = [];
+        for (let i = 0; i < chartsToFetch.length; i++) {
+          if (fetchedResults[i] === null) {
+            missingIndices.push(i);
+          }
+        }
+
+        if (
+          missingIndices.length > 0 &&
+          !abortRequested &&
+          !partialCommitRequested &&
+          !fatalErrorOccurred
+        ) {
+          for (let ri = 0; ri < missingIndices.length; ri++) {
+            if (abortRequested || partialCommitRequested || fatalErrorOccurred) break;
+            const retryIdx = missingIndices[ri];
+            if (fetchedResults[retryIdx] !== null) continue;
+            const retryChart = chartsToFetch[retryIdx];
+            await sleep(Math.max(delayMs, 50));
+            await processSingleChartSerialAt(
+              retryIdx,
+              `未取得分を再確認中 (${ri + 1} / ${missingIndices.length} ・ Lv.${retryChart.levelLabel})`
+            );
           }
         }
       }
