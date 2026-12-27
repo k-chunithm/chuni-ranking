@@ -72,13 +72,20 @@ function computeSingleChartRankAxis(ranks: Array<number | null>): {
   return { domain: [axisMin, axisMax], ticks };
 }
 
+export type ChartHistoryTarget = Pick<
+  ChartRankingRecord,
+  'chartId' | 'imageId' | 'difficulty' | 'levelLabel' | 'constValue' | 'title'
+> & {
+  artist?: string;
+};
+
 export function ChartHistoryDialog({
   username,
   selectedChart,
   onClose,
 }: {
   username: string;
-  selectedChart: ChartRankingRecord | null;
+  selectedChart: ChartHistoryTarget | null;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);

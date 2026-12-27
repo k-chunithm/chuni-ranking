@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Lock } from 'lucide-react';
+import { ArrowLeft, Lock, Sparkles } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import type { ChartRankingRecord, UserDashboardResponse } from '../lib/types';
 import { SummaryCards } from '../components/SummaryCards';
@@ -159,6 +159,18 @@ export function UserProfilePage() {
             最終更新: {formatDateTime(dashboard.profile.lastImportedAt)}
           </div>
         </div>
+
+        {dashboard.profile.lastImportedAt && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to={`/users/${encodeURIComponent(dashboard.profile.username)}/diff`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-xs font-bold text-sky-300 transition hover:bg-sky-500/20 hover:text-sky-200"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>前回の更新差分を見る</span>
+            </Link>
+          </div>
+        )}
       </div>
 
       <SummaryCards summary={dashboard.summary} />

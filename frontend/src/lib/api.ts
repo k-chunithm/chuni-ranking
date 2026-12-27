@@ -4,6 +4,7 @@ import type {
   ChartRankingRecord,
   CommitImportResponse,
   ImportSessionItem,
+  LatestDiffResponse,
   PublicUserListItem,
   SessionComparisonItem,
   StagingPreviewResponse,
@@ -190,6 +191,13 @@ export const api = {
   getUserSessions(username: string) {
     return apiFetch<{ sessions: ImportSessionItem[] }>(
       `/api/v1/users/${encodeURIComponent(username)}/sessions`
+    );
+  },
+
+  getUserLatestDiff(username: string, sessionId?: string) {
+    const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : '';
+    return apiFetch<LatestDiffResponse>(
+      `/api/v1/users/${encodeURIComponent(username)}/latest-diff${query}`
     );
   },
 

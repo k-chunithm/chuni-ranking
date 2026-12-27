@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { ArrowLeft, GitCompare, Trash2 } from 'lucide-react';
+import { ArrowLeft, GitCompare, Sparkles, Trash2 } from 'lucide-react';
 import { api, getJacketUrl } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import type { ImportSessionItem, SessionComparisonItem } from '../lib/types';
@@ -308,14 +308,24 @@ export function HistoryPage() {
                       )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 text-center">
-                      <button
-                        type="button"
-                        onClick={() => openDeleteConfirm(s)}
-                        aria-label={`${formatDateTime(s.executedAt)} の履歴を削除`}
-                        className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-400 transition hover:border-rose-500/50 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      </button>
+                      <div className="inline-flex items-center justify-center gap-1.5">
+                        <Link
+                          to={`/mypage/diff?sessionId=${encodeURIComponent(s.id)}`}
+                          aria-label={`差分・共有（${formatDateTime(s.executedAt)}）`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-xs font-bold text-sky-300 transition hover:bg-sky-500/20 hover:text-sky-200"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>差分・共有</span>
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => openDeleteConfirm(s)}
+                          aria-label={`${formatDateTime(s.executedAt)} の履歴を削除`}
+                          className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-400 transition hover:border-rose-500/50 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

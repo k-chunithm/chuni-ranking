@@ -770,6 +770,394 @@ userRoutes.get('/:username/sessions', async (c) => {
 });
 
 /**
+ * GET /api/v1/users/:username/latest-diff?sessionId=<optional>
+ * 直近（最新）または指定した実行セッションの「前回からの更新差分」データを再構築して返却する。
+ * X共有画像生成 (CommitImportResponse 互換) にもそのまま利用可能。
+ */
+userRoutes.get('/:username/latest-diff', async (c) => {
+  const targetUsername = c.req.param('username');
+  const requestedSessionId = (c.req.query('sessionId') || '').trim();
+  const authUser = requireAuthUser(c);
+
+  const access = await checkCanViewUser(c.env.DB, targetUsername, authUser, c.env);
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
+  }
+
+  await ensureChartConstantsSynced(c.env);
+
+  const [totalRow, sessionsRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total_charts
+       FROM charts c
+       JOIN songs s ON s.idx = c.song_idx
+       WHERE c.is_target = 1 AND s.is_deleted = 0`
+    ).first<{ total_charts: number }>(),
+    c.env.DB.prepare(
+      `SELECT id, target_scope, fetched_chart_count, ranked_in_count, ranked_in_diff,
+              rank_up_count, rank_down_count, avg_rank, is_partial, executed_at
+       FROM import_sessions
+       WHERE username = ?
+       ORDER BY executed_at ASC`
+    )
+      .bind(access.user.username)
+      .all<{
+        id: string;
+        target_scope: string;
+        fetched_chart_count: number;
+        ranked_in_count: number;
+        ranked_in_diff: number;
+        rank_up_count: number;
+        rank_down_count: number;
+        avg_rank: number | null;
+        is_partial: number;
+        executed_at: string;
+      }>(),
+  ]);
+
+  const allSessions = sessionsRes.results || [];
+  if (allSessions.length === 0) {
+    return c.json({
+      hasSession: false,
+      isLatestSession: true,
+      prevExecutedAt: null,
+      isPartial: false,
+      prevAvgRank: null,
+      rankedInAvgRank: null,
+      prevRankedInAvgRank: null,
+      avgRankDiff: null,
+      diff: null,
+      sessions: [],
+    });
+  }
+
+  const targetIdx = requestedSessionId
+    ? allSessions.findIndex((s) => s.id === requestedSessionId)
+    : allSessions.length - 1;
+
+  if (targetIdx === -1) {
+    return c.json({ error: '指定された更新履歴が見つかりません' }, 404);
+  }
+
+  const targetSession = allSessions[targetIdx];
+  const prevSession = targetIdx > 0 ? allSessions[targetIdx - 1] : null;
+  const totalCharts = totalRow?.total_charts ?? 0;
+
+  const recRes = await c.env.DB.prepare(
+    `SELECT
+       rr.session_id,
+       rr.chart_id,
+       rr.rank,
+       rr.is_out_of_rank,
+       rr.high_score,
+       rr.status_change,
+       c.song_idx,
+       c.difficulty,
+       c.diff_num,
+       c.level_code,
+       c.level_label,
+       c.const_value,
+       s.title,
+       s.artist,
+       s.image_id
+     FROM ranking_records rr
+     JOIN charts c ON c.id = rr.chart_id
+     JOIN songs s ON s.idx = c.song_idx
+     WHERE rr.username = ? AND c.is_target = 1 AND s.is_deleted = 0`
+  )
+    .bind(access.user.username)
+    .all<{
+      session_id: string;
+      chart_id: number;
+      rank: number | null;
+      is_out_of_rank: number;
+      high_score: number;
+      status_change: string | null;
+      song_idx: number;
+      difficulty: string;
+      diff_num: number;
+      level_code: number;
+      level_label: string;
+      const_value: number | null;
+      title: string;
+      artist: string;
+      image_id: string | null;
+    }>();
+
+  type RawRecRow = (typeof recRes.results)[number];
+  const recordsBySession = new Map<string, RawRecRow[]>();
+  for (const r of recRes.results || []) {
+    let arr = recordsBySession.get(r.session_id);
+    if (!arr) {
+      arr = [];
+      recordsBySession.set(r.session_id, arr);
+    }
+    arr.push(r);
+  }
+
+  // 全セッションの累積サマリー（ドロップダウン表示用）と、対象セッション直前のスナップショット状態を同時に構築
+  const runningState = new Map<number, { rank: number | null; highScore: number }>();
+  const prevStateByChart = new Map<number, { rank: number | null; highScore: number }>();
+
+  const sessionSummaries = allSessions.map((sess, idx) => {
+    if (idx === targetIdx) {
+      for (const [cid, st] of runningState.entries()) {
+        prevStateByChart.set(cid, { rank: st.rank, highScore: st.highScore });
+      }
+    }
+
+    const sRecs = recordsBySession.get(sess.id) || [];
+    for (const r of sRecs) {
+      runningState.set(r.chart_id, { rank: r.rank, highScore: r.high_score });
+    }
+
+    let rCnt = 0;
+    for (const st of runningState.values()) {
+      if (st.rank !== null && st.rank !== undefined) rCnt++;
+    }
+
+    return {
+      id: sess.id,
+      executedAt: sess.executed_at,
+      targetScope: sess.target_scope,
+      rankedInCount: runningState.size > 0 ? rCnt : sess.ranked_in_count,
+      rankedInDiff: sess.ranked_in_diff,
+      rankUpCount: sess.rank_up_count,
+      rankDownCount: sess.rank_down_count,
+      isPartial: sess.is_partial === 1,
+    };
+  });
+
+  // 直前までの累積統計を算出
+  const isFirstImport = targetIdx === 0 || prevStateByChart.size === 0;
+  let prevRankedInTotal = 0;
+  let prevRankSum = 0;
+  for (const st of prevStateByChart.values()) {
+    if (st.rank !== null && st.rank !== undefined) {
+      prevRankedInTotal++;
+      prevRankSum += st.rank;
+    }
+  }
+  const prevAvgs = isFirstImport
+    ? { avgRank: null, rankedInAvgRank: null }
+    : computeOverallAndRankedInAvg({
+        totalCharts: Math.max(totalCharts, prevStateByChart.size),
+        rankedInCount: prevRankedInTotal,
+        rankSum: prevRankSum,
+        hasAnyData: prevStateByChart.size > 0,
+      });
+
+  // 対象セッション適用後の状態と差分リストを構築
+  const afterStateByChart = new Map<number, { rank: number | null; highScore: number }>(
+    prevStateByChart
+  );
+  const targetRecs = recordsBySession.get(targetSession.id) || [];
+
+  interface ReconstructedDiffItem {
+    chartId: number;
+    idx: number;
+    title: string;
+    artist: string;
+    difficulty: string;
+    levelLabel: string;
+    constValue: number | null;
+    imageId: string | null;
+    prevRank: number | null;
+    currentRank: number | null;
+    rankDiff: number | null;
+    prevScore: number | null;
+    currentScore: number;
+    scoreDiff: number | null;
+    statusChange: string;
+  }
+
+  const diffs: {
+    newIn: ReconstructedDiffItem[];
+    rankUp: ReconstructedDiffItem[];
+    rankDown: ReconstructedDiffItem[];
+    droppedOut: ReconstructedDiffItem[];
+    pbUpdated: ReconstructedDiffItem[];
+  } = {
+    newIn: [],
+    rankUp: [],
+    rankDown: [],
+    droppedOut: [],
+    pbUpdated: [],
+  };
+
+  let playedInSessionCount = 0;
+
+  for (const rec of targetRecs) {
+    if (rec.high_score > 0) {
+      playedInSessionCount++;
+    }
+    afterStateByChart.set(rec.chart_id, {
+      rank: rec.rank,
+      highScore: rec.high_score,
+    });
+
+    const prev = prevStateByChart.get(rec.chart_id);
+    const prevRank = prev ? prev.rank : null;
+    const currentRank = rec.rank;
+    const prevScore = prev ? prev.highScore : null;
+    const currentScore = rec.high_score;
+
+    let rankDiff: number | null = null;
+    let statusChange = 'OUT';
+
+    if (currentRank !== null) {
+      if (!prev || prevRank === null) {
+        statusChange = 'NEW_IN';
+      } else if (currentRank < prevRank) {
+        statusChange = 'UP';
+        rankDiff = prevRank - currentRank;
+      } else if (currentRank > prevRank) {
+        statusChange = 'DOWN';
+        rankDiff = prevRank - currentRank;
+      } else {
+        statusChange = 'KEEP';
+        rankDiff = 0;
+      }
+    } else if (prev && prevRank !== null) {
+      statusChange = 'DROPPED_OUT';
+    } else {
+      statusChange = currentScore > 0 ? 'OUT' : 'UNPLAYED';
+    }
+
+    const item: ReconstructedDiffItem = {
+      chartId: rec.chart_id,
+      idx: rec.song_idx,
+      title: rec.title,
+      artist: rec.artist,
+      difficulty: rec.difficulty,
+      levelLabel: rec.level_label,
+      constValue: rec.const_value,
+      imageId: rec.image_id,
+      prevRank,
+      currentRank,
+      rankDiff,
+      prevScore,
+      currentScore,
+      scoreDiff: prevScore !== null ? currentScore - prevScore : null,
+      statusChange,
+    };
+
+    if (!isFirstImport) {
+      if (statusChange === 'NEW_IN') diffs.newIn.push(item);
+      else if (statusChange === 'UP') diffs.rankUp.push(item);
+      else if (statusChange === 'DOWN') diffs.rankDown.push(item);
+      else if (statusChange === 'DROPPED_OUT') diffs.droppedOut.push(item);
+
+      if (prevScore !== null && currentScore > prevScore) {
+        diffs.pbUpdated.push(item);
+      }
+    } else if (statusChange === 'NEW_IN') {
+      diffs.newIn.push(item);
+    }
+  }
+
+  // 見やすい順序に整列（高順位・変動幅が大きい順）
+  diffs.newIn.sort(
+    (a, b) =>
+      (a.currentRank ?? 999) - (b.currentRank ?? 999) ||
+      (b.constValue ?? 0) - (a.constValue ?? 0) ||
+      b.currentScore - a.currentScore
+  );
+  diffs.rankUp.sort(
+    (a, b) =>
+      (b.rankDiff ?? 0) - (a.rankDiff ?? 0) ||
+      (a.currentRank ?? 999) - (b.currentRank ?? 999)
+  );
+  diffs.rankDown.sort(
+    (a, b) =>
+      (a.rankDiff ?? 0) - (b.rankDiff ?? 0) ||
+      (a.currentRank ?? 999) - (b.currentRank ?? 999)
+  );
+  diffs.droppedOut.sort((a, b) => (a.prevRank ?? 999) - (b.prevRank ?? 999));
+  diffs.pbUpdated.sort(
+    (a, b) =>
+      (b.scoreDiff ?? 0) - (a.scoreDiff ?? 0) ||
+      (a.currentRank ?? 999) - (b.currentRank ?? 999)
+  );
+
+  let afterRankedInTotal = 0;
+  let afterTop1Total = 0;
+  let afterTop10Total = 0;
+  let afterRankSum = 0;
+  for (const st of afterStateByChart.values()) {
+    if (st.rank !== null && st.rank !== undefined) {
+      afterRankedInTotal++;
+      afterRankSum += st.rank;
+      if (st.rank === 1) afterTop1Total++;
+      if (st.rank <= 10) afterTop10Total++;
+    }
+  }
+
+  const afterAvgs = computeOverallAndRankedInAvg({
+    totalCharts: Math.max(totalCharts, afterStateByChart.size),
+    rankedInCount: afterRankedInTotal,
+    rankSum: afterRankSum,
+    hasAnyData: afterStateByChart.size > 0,
+  });
+
+  const rankedInDiff = isFirstImport ? 0 : afterRankedInTotal - prevRankedInTotal;
+  const skippedTop1Count = Math.max(
+    0,
+    playedInSessionCount - targetSession.fetched_chart_count
+  );
+  const avgRankDiff =
+    !isFirstImport && prevAvgs.avgRank !== null && afterAvgs.avgRank !== null
+      ? Math.round((prevAvgs.avgRank - afterAvgs.avgRank) * 100) / 100
+      : null;
+
+  const targetLevels = targetSession.target_scope
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s): s is '15' | '15+' | '16' => s === '15' || s === '15+' || s === '16');
+
+  return c.json({
+    hasSession: true,
+    isLatestSession: targetIdx === allSessions.length - 1,
+    prevExecutedAt: prevSession?.executed_at ?? null,
+    isPartial: targetSession.is_partial === 1,
+    prevAvgRank: prevAvgs.avgRank,
+    rankedInAvgRank: afterAvgs.rankedInAvgRank,
+    prevRankedInAvgRank: prevAvgs.rankedInAvgRank,
+    avgRankDiff,
+    diff: {
+      success: true,
+      sessionId: targetSession.id,
+      executedAt: targetSession.executed_at,
+      isFirstImport,
+      targetLevels,
+      player: {
+        username: access.user.username,
+        displayName: access.user.display_name,
+        chuniPlayerName: access.user.chuni_player_name,
+        chuniRating: access.user.chuni_rating,
+        chuniHonorText: access.user.chuni_honor_text,
+      },
+      summary: {
+        fetchedChartCount: targetSession.fetched_chart_count,
+        skippedTop1Count,
+        rankedInTotal: afterRankedInTotal,
+        rankedInDiff,
+        top1Total: afterTop1Total,
+        top10Total: afterTop10Total,
+        avgRank: afterAvgs.avgRank,
+        newInCount: diffs.newIn.length,
+        rankUpCount: diffs.rankUp.length,
+        rankDownCount: diffs.rankDown.length,
+        droppedOutCount: diffs.droppedOut.length,
+        pbUpdatedCount: diffs.pbUpdated.length,
+      },
+      diffs,
+    },
+    sessions: [...sessionSummaries].reverse().slice(0, 50),
+  });
+});
+
+/**
  * GET /api/v1/users/:username/compare?from=<sessionId>&to=<sessionId>
  * 任意の2つの実行履歴スナップショット間の順位・スコア比較 (HIST-04)
  */

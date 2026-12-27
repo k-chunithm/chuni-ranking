@@ -189,6 +189,7 @@ export interface DiffItem {
   chartId: number;
   idx: number;
   title: string;
+  artist?: string;
   difficulty: Difficulty;
   levelLabel: LevelLabel;
   constValue?: number | null;
@@ -284,4 +285,28 @@ export interface UserChartList {
   createdAt: string;
   updatedAt: string;
   trend?: ChartListTrendPoint[];
+}
+
+export interface LatestDiffSessionSummary {
+  id: string;
+  executedAt: string;
+  targetScope: string;
+  rankedInCount: number;
+  rankedInDiff: number;
+  rankUpCount: number;
+  rankDownCount: number;
+  isPartial: boolean;
+}
+
+export interface LatestDiffResponse {
+  hasSession: boolean;
+  isLatestSession: boolean;
+  prevExecutedAt: string | null;
+  isPartial: boolean;
+  prevAvgRank: number | null;
+  rankedInAvgRank: number | null;
+  prevRankedInAvgRank: number | null;
+  avgRankDiff: number | null;
+  diff: CommitImportResponse | null;
+  sessions: LatestDiffSessionSummary[];
 }

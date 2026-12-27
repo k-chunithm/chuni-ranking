@@ -1,5 +1,14 @@
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { BarChart3, BookOpen, History, LogOut, Settings, Trophy, Users } from 'lucide-react';
+import {
+  BarChart3,
+  BookOpen,
+  History,
+  LogOut,
+  Settings,
+  Sparkles,
+  Trophy,
+  Users,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export function Navbar() {
@@ -40,10 +49,16 @@ export function Navbar() {
           {/* PC用ナビゲーション */}
           <nav aria-label="メインナビゲーション" className="hidden items-center gap-1.5 md:flex">
             {user && (
-              <NavLink to="/mypage" className={desktopNavClass}>
-                <BarChart3 className="h-4 w-4" aria-hidden="true" />
-                <span>マイページ</span>
-              </NavLink>
+              <>
+                <NavLink to="/mypage" end className={desktopNavClass}>
+                  <BarChart3 className="h-4 w-4" aria-hidden="true" />
+                  <span>マイページ</span>
+                </NavLink>
+                <NavLink to="/mypage/diff" className={desktopNavClass}>
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  <span>更新差分</span>
+                </NavLink>
+              </>
             )}
             <NavLink to="/users" className={desktopNavClass}>
               <Users className="h-4 w-4" aria-hidden="true" />
@@ -135,10 +150,16 @@ export function Navbar() {
           className="mt-2 flex items-center gap-1 overflow-x-auto border-t border-slate-800/70 pt-2 md:hidden"
         >
           {user && (
-            <NavLink to="/mypage" className={mobileNavClass}>
-              <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>マイページ</span>
-            </NavLink>
+            <>
+              <NavLink to="/mypage" end className={mobileNavClass}>
+                <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>マイページ</span>
+              </NavLink>
+              <NavLink to="/mypage/diff" className={mobileNavClass}>
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>更新差分</span>
+              </NavLink>
+            </>
           )}
           <NavLink to="/users" className={mobileNavClass}>
             <Users className="h-3.5 w-3.5" aria-hidden="true" />

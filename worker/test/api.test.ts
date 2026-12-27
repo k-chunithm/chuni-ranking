@@ -1339,4 +1339,202 @@ describe('Worker API 結合テスト (認証・取り込み・推移・公開/�
     expect(dash.trend[1].avgRank!).toBeLessThan(dash.trend[0].avgRank!);
     expect(dash.summary).toMatchObject({ avgRank: 65, rankedInAvgRank: 65 });
   });
+
+  it('前回の更新差分API (/api/v1/users/:username/latest-diff) で最新および過去セッションの差分とX共有用データを再取得できる', async () => {
+    const regRes = await req('/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'diff_viewer',
+        password: 'password1234',
+        displayName: '差分確認マン',
+        isPublic: true,
+      }),
+    });
+    const { token } = (await regRes.json()) as { token: string };
+
+    // 未取得時は hasSession: false
+    const emptyRes = await req('/api/v1/users/diff_viewer/latest-diff');
+    expect(emptyRes.status).toBe(200);
+    const emptyData = (await emptyRes.json()) as { hasSession: boolean; diff: unknown };
+    expect(emptyData).toMatchObject({ hasSession: false, diff: null });
+
+    // 1回目インポート
+    const s1 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15+', '15'],
+        player: { playerName: '差分確認マン', rating: 17.25 },
+        records: [
+          {
+            idx: 2001,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'Up Song',
+            highScore: 1009800,
+            rank: 35,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+          {
+            idx: 2002,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Drop Song',
+            highScore: 1009700,
+            rank: 95,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+          {
+            idx: 2003,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Future NewIn Song',
+            highScore: 1009400,
+            rank: null,
+            isOutOfRank: true,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: t1 } = (await s1.json()) as { importToken: string };
+    const c1Res = await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ importToken: t1 }),
+    });
+    const c1 = (await c1Res.json()) as { sessionId: string };
+
+    // 2回目インポート: Up Song 35位->12位(+PB), Drop Song 95位->圏外, Future NewIn Song 圏外->80位(+PB)
+    const s2 = await req('/api/v1/imports/staging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        targetLevels: ['15+', '15'],
+        player: { playerName: '差分確認マン', rating: 17.28 },
+        records: [
+          {
+            idx: 2001,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 23,
+            levelLabel: '15+',
+            title: 'Up Song',
+            highScore: 1009950,
+            rank: 12,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+          {
+            idx: 2002,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Drop Song',
+            highScore: 1009700,
+            rank: null,
+            isOutOfRank: true,
+            rankingFetched: true,
+          },
+          {
+            idx: 2003,
+            difficulty: 'MASTER',
+            diffNum: 3,
+            levelCode: 22,
+            levelLabel: '15',
+            title: 'Future NewIn Song',
+            highScore: 1009850,
+            rank: 80,
+            isOutOfRank: false,
+            rankingFetched: true,
+          },
+        ],
+      }),
+    });
+    const { importToken: t2 } = (await s2.json()) as { importToken: string };
+    await req('/api/v1/imports/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ importToken: t2 }),
+    });
+
+    const latestDiffRes = await req('/api/v1/users/diff_viewer/latest-diff');
+    expect(latestDiffRes.status).toBe(200);
+    const latestDiffData = (await latestDiffRes.json()) as {
+      hasSession: boolean;
+      isLatestSession: boolean;
+      avgRankDiff: number | null;
+      sessions: Array<{ id: string }>;
+      diff: {
+        isFirstImport: boolean;
+        summary: {
+          rankedInTotal: number;
+          newInCount: number;
+          rankUpCount: number;
+          droppedOutCount: number;
+          pbUpdatedCount: number;
+        };
+        diffs: {
+          newIn: Array<{ title: string; currentRank: number }>;
+          rankUp: Array<{ title: string; prevRank: number; currentRank: number; rankDiff: number }>;
+          droppedOut: Array<{ title: string; prevRank: number; currentRank: number | null }>;
+          pbUpdated: Array<{ title: string; scoreDiff: number }>;
+        };
+      };
+    };
+
+    expect(latestDiffData.hasSession).toBe(true);
+    expect(latestDiffData.isLatestSession).toBe(true);
+    expect(latestDiffData.sessions).toHaveLength(2);
+    expect(latestDiffData.diff.isFirstImport).toBe(false);
+    expect(latestDiffData.diff.summary).toMatchObject({
+      rankedInTotal: 2,
+      newInCount: 1,
+      rankUpCount: 1,
+      droppedOutCount: 1,
+      pbUpdatedCount: 2,
+    });
+    expect(latestDiffData.diff.diffs.newIn[0]).toMatchObject({
+      title: 'Future NewIn Song',
+      currentRank: 80,
+    });
+    expect(latestDiffData.diff.diffs.rankUp[0]).toMatchObject({
+      title: 'Up Song',
+      prevRank: 35,
+      currentRank: 12,
+      rankDiff: 23,
+    });
+    expect(latestDiffData.diff.diffs.droppedOut[0]).toMatchObject({
+      title: 'Drop Song',
+      prevRank: 95,
+      currentRank: null,
+    });
+    expect(latestDiffData.diff.diffs.pbUpdated).toHaveLength(2);
+    expect(latestDiffData.avgRankDiff).toBeGreaterThan(0);
+
+    // sessionId 指定で1回目(初回)の差分も取得可能
+    const firstDiffRes = await req(
+      `/api/v1/users/diff_viewer/latest-diff?sessionId=${encodeURIComponent(c1.sessionId)}`
+    );
+    expect(firstDiffRes.status).toBe(200);
+    const firstDiffData = (await firstDiffRes.json()) as {
+      isLatestSession: boolean;
+      diff: { isFirstImport: boolean; summary: { newInCount: number } };
+    };
+    expect(firstDiffData.isLatestSession).toBe(false);
+    expect(firstDiffData.diff.isFirstImport).toBe(true);
+    expect(firstDiffData.diff.summary.newInCount).toBe(2);
+  });
 });

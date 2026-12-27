@@ -9,6 +9,7 @@ import { SignupPage } from './pages/SignupPage';
 import { GuidePage } from './pages/GuidePage';
 import { ImportPage } from './pages/ImportPage';
 import { MyPage } from './pages/MyPage';
+import { LatestDiffPage } from './pages/LatestDiffPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { UsersListPage } from './pages/UsersListPage';
 import { UserProfilePage } from './pages/UserProfilePage';
@@ -29,9 +30,11 @@ export function App() {
                 <Route path="/guide" element={<GuidePage />} />
                 <Route path="/import" element={<ImportPage />} />
                 <Route path="/mypage" element={<MyPage />} />
+                <Route path="/mypage/diff" element={<LatestDiffPage />} />
                 <Route path="/mypage/history" element={<HistoryPage />} />
                 <Route path="/users" element={<UsersListPage />} />
                 <Route path="/users/:username" element={<UserProfilePage />} />
+                <Route path="/users/:username/diff" element={<LatestDiffPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Routes>
             </main>

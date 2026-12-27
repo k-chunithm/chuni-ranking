@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { Bookmark, Globe, History, Lock, RefreshCw, Share2 } from 'lucide-react';
+import { Bookmark, Globe, History, Lock, RefreshCw, Share2, Sparkles } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import type {
@@ -167,6 +167,13 @@ export function MyPage() {
               <span>{copiedShare ? '公開URLをコピー済' : '公開URLをコピー'}</span>
             </button>
           )}
+          <Link
+            to="/mypage/diff"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-2 text-xs font-bold text-sky-300 transition hover:bg-sky-500/20 hover:text-sky-200"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>前回の更新差分</span>
+          </Link>
           <Link
             to="/mypage/history"
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
